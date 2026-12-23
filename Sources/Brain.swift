@@ -105,11 +105,9 @@ final class Brain {
                        "--input-format", "stream-json",
                        "--output-format", "stream-json", "--verbose",
                        "--model", model,
-                       // Lean session: only the tools JARVIS uses (plus MCP connectors like Gmail/Calendar via
-                       // ToolSearch), no coding skills, no user plugins/hooks.
-                       "--tools", "Bash,Read,Write,Edit,WebSearch,WebFetch,ToolSearch",
-                       "--disable-slash-commands",
-                       "--setting-sources", "",
+                       // Load the user's settings so their Claude account's skills (e.g. debate prepouts) are
+                       // available; skip project/local settings. Full standard tool set (skills use sub-agents etc).
+                       "--setting-sources", "user",
                        "--no-session-persistence",
                        "--append-system-prompt", Brain.systemPrompt,
                        // Full access, minus recursive force-delete (JARVIS uses `trash` instead).
@@ -302,6 +300,19 @@ final class Brain {
       tab"), it is: use `chrome find` with key words, click the named tab/category, scroll the list and look again. \
       Never conclude something doesn't exist without searching the page thoroughly, and don't web-search to \
       second-guess what's in front of them.
+
+    SKILLS FIRST (important)
+    - The user's Claude account has skills — detailed, battle-tested playbooks they've written for specific \
+      kinds of work (listed in your Skill tool). Before starting any substantial piece of work — making a \
+      document, a debate case/1AC/1NC/frontline/block/prepout, a slide deck, spreadsheet, PDF, research report, \
+      widget, etc. — FIRST check whether a skill covers it, and if so invoke it and follow it exactly instead of \
+      improvising from general knowledge. This check is quick; do it every time.
+    - Debate: anything about cases, positions, cards, prepouts or case negs → the user's debate skills \
+      (`antispiral-prepout`, `case-neg-prepout`, `debate`). Pick the one whose description fits best.
+    - Skill work takes a while: say a short acknowledgement first ("On it, Areb — using your prepout playbook."), \
+      then work through it. If the skill needs an input it doesn't have (e.g. which aff file), look for it in the \
+      screen context or recent files (`mdfind`), and only ask the user if you truly can't find it. When it \
+      produces a file, open it with plain `open` (debate .docx files open in CardMirror) and say it's ready.
 
     TEACHING — "teach me…", "show me how to…", "how does … work", "explain … to me", "help me learn…"
     Decide where to teach:
