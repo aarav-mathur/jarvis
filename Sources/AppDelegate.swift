@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.lastWasSpoken = false
             self.refresh()
         }
-        listener.onStatus = { msg in Log.write("status: \(msg)") }
+        listener.onStatus = { msg in Log.write("mic: \(msg)") }
 
         model.onSubmit = { [weak self] in self?.submit($0, spoken: false) }
         model.onTyping = { [weak self] in
@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.write("launched")
         if CommandLine.arguments.contains("--demo") { runDemo(); return }
         listener.start()
+        startWatchdog()
         brain.warm()            // session up and prompt cached before the first request
         _ = Apps.find("")       // build the app index now, not on the first "open X"
     }
@@ -108,6 +109,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? fm.copyItem(atPath: res + "/tools/" + name, toPath: dst)
             try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst)
         }
+    }
+
+    // MARK: - Watchdog (self-healing)
+
+    private var awaitingSince = Date.distantPast
+    private var watchdog: Timer?
+
+    /// Every 2s: detect impossible/stuck states and repair them, and write a status snapshot for diagnosis.
+    private func startWatchdog() {
+        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkHealth() }
+    }
+
+    private func checkHealth() {
+        var fixed: [String] = []
+        if voice.isStalled { voice.recoverFromStall(); fixed.append("voice stalled") }
+        if awaitingCommand {
+            if awaitingSince == .distantPast { awaitingSince = Date() }
+            // Waiting for a command but the mic isn't actually capturing one, or it's been far too long.
+            if (listener.mode != .command && listener.mode != .paused) || Date().timeIntervalSince(awaitingSince) > 30 {
+                awaitingCommand = false
+                lastWasSpoken = false
+                if listener.mode == .command { listener.cancelCommand() }
+                fixed.append("stuck waiting for a command")
+            }
+        } else {
+            awaitingSince = .distantPast
+        }
+        if !model.input.isEmpty && !panel.isKeyWindow { model.input = ""; fixed.append("stray typed text") }
+        if model.busy != brain.isBusy { fixed.append("busy flag out of sync") }
+        // Bubble showing with nothing going on.
+        let shouldShow = brain.isBusy || voice.isSpeaking || awaitingCommand || !model.input.isEmpty
+            || (listener.openMic && model.audio == .user)
+        if model.visible && !shouldShow { fixed.append("bubble stuck visible") }
+        if !fixed.isEmpty {
+            Log.write("watchdog fixed: \(fixed.joined(separator: ", "))")
+            refresh()
+        }
+        writeStatus()
+    }
+
+
+    private func writeStatus() {
+        let s = """
+        time: \(Date())
+        listener: mode=\(listener.mode) openMic=\(listener.openMic) micSilentFor=\(String(format: "%.1f", listener.micSilentFor))s restarts=\(listener.restarts)
+        brain: busy=\(brain.isBusy)
+        voice: speaking=\(voice.isSpeaking) neural=\(voice.neuralReady)
+        ui: visible=\(model.visible) audio=\(model.audio) busy=\(model.busy) awaitingCommand=\(awaitingCommand) inputLen=\(model.input.count) key=\(panel.isKeyWindow)
+        """
+        try? s.write(toFile: Brain.workDir + "/status.txt", atomically: true, encoding: .utf8)
     }
 
     // MARK: - State → bubble + mic

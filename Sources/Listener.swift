@@ -49,7 +49,7 @@ final class Listener {
 
     private static let wakeWords = ["jarvis", "jarvus", "jervis", "javis", "jarvas", "jarvi's"]
 
-    var isRunning: Bool { engine.isRunning }
+    var isRunning: Bool { engineWanted }
 
     // MARK: - Setup
 
@@ -77,10 +77,74 @@ final class Listener {
         if !recognizer.supportsOnDeviceRecognition {
             onStatus?("On-device speech isn't downloaded; using Apple's servers. (System Settings › Keyboard › Dictation)")
         }
+        guard installTapAndStart() else { return }
+        engineWanted = true
+        startWatchdog()
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                               queue: .main) { [weak self] _ in
+            // Mic/headphones changed: the engine stops itself. Bring it back.
+            self?.onStatus?("audio configuration changed — restarting mic")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.restartEngine() }
+        }
+        if wakeEnabled { enterWake() } else { mode = .paused }
+    }
+
+    // MARK: - Self-healing
+
+    private var engineWanted = false
+    private var watchdog: Timer?
+    private var _lastBuffer = Date()
+    private var lastBuffer: Date {
+        get { lock.lock(); defer { lock.unlock() }; return _lastBuffer }
+        set { lock.lock(); _lastBuffer = newValue; lock.unlock() }
+    }
+    private(set) var restarts = 0
+
+    /// Seconds since the mic last delivered audio.
+    var micSilentFor: TimeInterval { Date().timeIntervalSince(lastBuffer) }
+
+    private func startWatchdog() {
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self, self.engineWanted else { return }
+            if !self.engine.isRunning || self.micSilentFor > 3 {
+                self.onStatus?("mic stalled (running=\(self.engine.isRunning), silent \(Int(self.micSilentFor))s) — restarting")
+                self.restartEngine()
+            }
+        }
+    }
+
+    /// Tear down and rebuild the audio input, then resume whatever we were listening for.
+    func restartEngine() {
+        guard engineWanted else { return }
+        restarts += 1
+        endTask()
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        engine.reset()
+        guard installTapAndStart() else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.restartEngine() }
+            return
+        }
+        switch mode {
+        case .wake, .off: if wakeEnabled { enterWake() }
+        case .interrupt: mode = .paused; listenForControl()
+        case .command: committed = commandText; startTask()
+        case .paused: break
+        }
+    }
+
+    @discardableResult
+    private func installTapAndStart() -> Bool {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            onStatus?("no usable microphone input"); return false
+        }
+        lastBuffer = Date()
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
+            self.lastBuffer = Date()
             self.request?.append(buffer)
             if let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 {
                 let n = Int(buffer.frameLength)
@@ -93,16 +157,18 @@ final class Listener {
         }
         engine.prepare()
         do { try engine.start() } catch {
-            onStatus?("Audio engine failed: \(error.localizedDescription)"); return
+            onStatus?("Audio engine failed: \(error.localizedDescription)")
+            input.removeTap(onBus: 0)
+            return false
         }
-        if wakeEnabled { enterWake() } else { mode = .paused }
+        return true
     }
 
     // MARK: - Public control
 
     /// Start capturing a command right away (hotkey, mic button, follow-up).
     func beginCommand(prefix: String = "", noSpeechTimeout: TimeInterval = 8, openMic: Bool = false) {
-        guard engine.isRunning else { return }
+        guard engineWanted else { return }
         clearTimers()
         self.openMic = openMic
         mode = .command
@@ -146,7 +212,7 @@ final class Listener {
 
     /// While JARVIS is working or talking: listen only for "be quiet" / "stop" + Jarvis.
     func listenForControl() {
-        guard engine.isRunning, wakeEnabled else { pause(); return }
+        guard engineWanted, wakeEnabled else { pause(); return }
         if mode == .interrupt { return }
         clearTimers()
         mode = .interrupt
@@ -159,7 +225,7 @@ final class Listener {
     }
 
     func resume() {
-        guard engine.isRunning else { return }
+        guard engineWanted else { return }
         if wakeEnabled { enterWake() } else { pause() }
     }
 

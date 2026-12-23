@@ -95,6 +95,18 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
 
     private var pendingText: String?
     private var queue: [String] = []
+    private var requestedAt = Date.distantPast
+
+    /// True if we're "speaking" but no audio has started long after asking for it (lost synthesis).
+    var isStalled: Bool {
+        isSpeaking && player == nil && !fallback.isSpeaking && Date().timeIntervalSince(requestedAt) > 12
+    }
+
+    /// Recover from a lost request: skip it (and anything queued) and report finished.
+    func recoverFromStall() {
+        NSLog("JARVIS: voice stalled — resetting")
+        stop(notify: true)
+    }
     var onStart: (() -> Void)?
 
     /// Interrupt whatever is being said and say this instead.
@@ -114,6 +126,7 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
     private func startNext() {
         guard !queue.isEmpty else { return }
         let clean = queue.removeFirst()
+        requestedAt = Date()
         let wasSpeaking = isSpeaking
         isSpeaking = true
         if !wasSpeaking { onStart?() }
