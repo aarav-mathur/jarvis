@@ -1,0 +1,26 @@
+#!/bin/zsh
+# Builds JARVIS.app and installs it to ~/Applications.
+set -e
+cd "$(dirname "$0")"
+APP=build/JARVIS.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
+  Sources/*.swift -o "$APP/Contents/MacOS/Jarvis"
+cp Info.plist "$APP/Contents/Info.plist"
+cp -R tools "$APP/Contents/Resources/tools"
+# Sign with the stable local identity so macOS remembers permissions across rebuilds.
+if security find-identity -p codesigning | grep -q "JARVIS Local Signing"; then
+  codesign --force --sign "JARVIS Local Signing" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
+# Install the neural voice server next to its model.
+mkdir -p ~/.jarvis/tts && cp tts_server.py ~/.jarvis/tts/
+mkdir -p ~/Applications
+pkill -x Jarvis 2>/dev/null && sleep 1 || true
+rm -rf ~/Applications/JARVIS.app
+cp -R "$APP" ~/Applications/JARVIS.app
+echo "Built and installed ~/Applications/JARVIS.app"
+[[ "$1" == "--run" ]] && open ~/Applications/JARVIS.app
+exit 0

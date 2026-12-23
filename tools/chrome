@@ -1,0 +1,331 @@
+#!/usr/bin/python3
+"""chrome — fast, reliable Google Chrome control for JARVIS.
+
+  chrome tabs                     list every tab:  W:T[*]  title  url   (* = active tab of that window)
+  chrome open URL [--new]         go to URL, REUSING an existing tab when possible (exact match → same site → blank tab)
+  chrome focus W:T                switch to a tab and bring Chrome to the front
+  chrome read [--all]             page title/url, visible text, and numbered clickable elements [N]
+  chrome find TEXT                find elements anywhere on the page (incl. off-screen/scrolled lists) by text/alt/label
+  chrome click N|TEXT [--real]    click element [N] (from read/find) or the best match for TEXT
+                                  (--real = physical mouse click at its position, for stubborn widgets)
+  chrome type N|TEXT "text" [--enter]   focus a field and type into it
+  chrome key KEY                  press a key in the page, e.g. Enter, Escape, Tab, ArrowDown
+  chrome scroll down|up|top|bottom [N|TEXT]   scroll the page or the scrollable list under element N/TEXT
+  chrome wait TEXT [secs]         wait until TEXT appears on the page (default 10s)
+  chrome js CODE | -              run JavaScript in the active tab and print the result (- = read code from stdin)
+  chrome shot                     screenshot of the Chrome window → /tmp/jarvis-chrome.png
+"""
+import json
+import subprocess
+import sys
+import time
+from urllib.parse import urlparse
+
+JS_OFF = "Executing JavaScript through AppleScript is turned off"
+
+
+def jxa(script, *args):
+    r = subprocess.run(["osascript", "-l", "JavaScript", "-e", script, *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        err = r.stderr.strip()
+        if JS_OFF in err:
+            sys.exit("ERROR: Chrome's 'Allow JavaScript from Apple Events' is OFF for this profile. "
+                     "Run: chrome enable-js   (then retry)")
+        if "DevTools are not allowed" in err:
+            sys.exit("ERROR: this Chrome window is a school/work-managed profile that blocks page scripting. "
+                     "Use one of the user's personal profile windows, or fall back to chrome shot + cliclick.")
+        sys.exit("ERROR: " + err)
+    return r.stdout.rstrip("\n")
+
+
+def page_js(body, wt=None):
+    """Run a JS function body (must `return` a value) in the active tab (or tab W:T), isolated in its own scope."""
+    code = "(function(){try{" + body + "\n}catch(e){return 'JSERROR: '+(e&&e.message||e)}})()"
+    target = "C.windows[0].activeTab()"
+    if wt:
+        w, t = wt.split(":")
+        target = f"C.windows[{int(w) - 1}].tabs[{int(t) - 1}]"
+    runner = ("function run(argv){const C=Application('Google Chrome');"
+              f"const t={target};const r=t.execute({{javascript: argv[0]}});"
+              "return (r===undefined||r===null)?'':String(r)}")
+    out = jxa(runner, code)
+    if out.startswith("JSERROR: "):
+        sys.exit("ERROR in page script: " + out[9:])
+    return out
+
+
+# ---------- tabs ----------
+
+def tabs_raw():
+    out = jxa("""function run(){const C=Application('Google Chrome');const o=[];
+      C.windows().forEach((w,wi)=>{const a=w.activeTabIndex();const ts=w.tabs.title(),us=w.tabs.url();
+      for(let i=0;i<us.length;i++)o.push([wi+1,i+1,(i+1)==a,ts[i],us[i]]);});return JSON.stringify(o)}""")
+    return json.loads(out or "[]")
+
+
+def cmd_tabs():
+    for w, t, active, title, url in tabs_raw():
+        print(f"{w}:{t}{'*' if active else ''}\t{title}\t{url}")
+
+
+def focus(w, t):
+    jxa(f"""function run(){{const C=Application('Google Chrome');const w=C.windows[{w - 1}];
+      w.activeTabIndex={t};w.index=1;C.activate();}}""")
+
+
+def norm(u):
+    p = urlparse(u if "://" in u else "https://" + u)
+    host = (p.hostname or "").removeprefix("www.")
+    return host, (p.path.rstrip("/") or "/"), p.query
+
+
+def cmd_open(url, new=False):
+    if "://" not in url and not url.startswith(("chrome:", "about:")):
+        url = "https://" + url
+    tabs = tabs_raw()
+    if not tabs:
+        jxa(f"""function run(){{const C=Application('Google Chrome');C.activate();
+          if(C.windows.length==0)C.Window().make();C.windows[0].activeTab.url={json.dumps(url)};}}""")
+        print("opened in new window"); return
+    th, tp, tq = norm(url)
+    if not new:
+        # 1) already open (same page) → just switch to it
+        for w, t, active, title, u in sorted(tabs, key=lambda x: (not x[2], x[0], x[1])):
+            h, p, q = norm(u)
+            if h == th and p == tp and (not tq or q == tq):
+                focus(w, t); print(f"switched to existing tab {w}:{t} — {title}"); return
+        # 2) same site open → reuse that tab (prefer the active one)
+        for w, t, active, title, u in sorted(tabs, key=lambda x: (not x[2], x[0], x[1])):
+            if norm(u)[0] == th:
+                focus(w, t)
+                if tp != "/" or tq:
+                    jxa(f"function run(){{Application('Google Chrome').windows[0].activeTab.url={json.dumps(url)}}}")
+                    print(f"reused tab {w}:{t} (same site) → {url}")
+                else:
+                    print(f"switched to existing {th} tab {w}:{t} — {title}")
+                return
+        # 3) active tab is blank/new tab → use it
+        w, t, _, _, u = next(x for x in tabs if x[0] == 1 and x[2])
+        if u.startswith(("chrome://newtab", "about:blank", "chrome://new-tab-page")):
+            jxa(f"function run(){{const C=Application('Google Chrome');C.windows[0].activeTab.url={json.dumps(url)};C.activate()}}")
+            print("opened in the blank tab"); return
+    jxa(f"""function run(){{const C=Application('Google Chrome');const w=C.windows[0];
+      w.tabs.push(C.Tab({{url:{json.dumps(url)}}}));w.activeTabIndex=w.tabs.length;C.activate();}}""")
+    print("opened in a new tab")
+
+
+# ---------- page reading ----------
+
+COMMON = r"""
+const vis=e=>{const r=e.getBoundingClientRect();if(r.width<2||r.height<2)return false;
+  const s=getComputedStyle(e);return s.visibility!=='hidden'&&s.display!=='none'&&s.opacity!=='0'};
+const clean=s=>(s||'').replace(/\s+/g,' ').trim();
+const label=e=>{const img=e.tagName==='IMG'?e:e.querySelector('img[alt]');
+  const parts=[e.getAttribute('aria-label'),clean(e.innerText),e.value&&e.tagName!=='BUTTON'?e.value:'',
+    e.getAttribute('title'),img&&img.alt,e.getAttribute('placeholder'),e.getAttribute('data-name'),
+    e.getAttribute('data-bot-name'),e.getAttribute('name')];
+  const seen=new Set();return parts.map(clean).filter(p=>p&&!seen.has(p.toLowerCase())&&seen.add(p.toLowerCase())).join(' · ').slice(0,90)};
+const CLICK='a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=radio],[role=switch],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+const clickable=e=>e.closest(CLICK)||(()=>{let x=e;for(let i=0;i<6&&x&&x!==document.body;i++,x=x.parentElement){if(getComputedStyle(x).cursor==='pointer')return x}return e})();
+const describe=(e,n)=>{const r=e.getBoundingClientRect();const off=(r.bottom<0||r.top>innerHeight)?' (off-screen)':'';
+  const t=e.tagName.toLowerCase()+(e.type&&e.tagName==='INPUT'?'['+e.type+']':'');return `[${n}] ${t} "${label(e)}"${off}`};
+let nextId=()=>{window.__jid=(window.__jid||0)+1;return window.__jid};
+const tag=e=>{let id=e.getAttribute('data-jarvis-id');if(!id){id=nextId();e.setAttribute('data-jarvis-id',id)}return id};
+"""
+
+READ_JS = COMMON + r"""
+return (()=>{document.querySelectorAll('[data-jarvis-id]').forEach(e=>e.removeAttribute('data-jarvis-id'));window.__jid=0;
+const ALL=__ALL__;const out=[];const seen=new Set();
+let els=[...document.querySelectorAll(CLICK)];
+for(const e of document.querySelectorAll('div,span,li,img,svg,label')){if(els.length>2500)break;
+  if(getComputedStyle(e).cursor==='pointer'&&!(e.parentElement&&getComputedStyle(e.parentElement).cursor==='pointer'))els.push(e)}
+for(const e of els){if(seen.has(e)||!vis(e))continue;seen.add(e);const r=e.getBoundingClientRect();
+  if(!ALL&&(r.bottom<-200||r.top>innerHeight+600))continue;const l=label(e);
+  if(!l&&!['INPUT','TEXTAREA','SELECT'].includes(e.tagName))continue;out.push(describe(e,tag(e)));if(out.length>=(ALL?400:150))break}
+const text=clean(document.body.innerText).slice(0,ALL?12000:5000);
+const dlg=[...document.querySelectorAll('[role=dialog],[aria-modal=true],.modal')].filter(vis).map(d=>clean(d.innerText).slice(0,300));
+return JSON.stringify({title:document.title,url:location.href,dialogs:dlg,text,elements:out})})()
+"""
+
+FIND_JS = COMMON + r"""
+return (()=>{const q=__Q__.toLowerCase();const hits=[];const seen=new Set();
+for(const e of document.querySelectorAll('body *')){if(hits.length>=25)break;
+  if(['SCRIPT','STYLE','NOSCRIPT'].includes(e.tagName))continue;
+  const own=[...e.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ');
+  const attrs=[e.getAttribute('aria-label'),e.getAttribute('title'),e.getAttribute('alt'),e.getAttribute('placeholder'),
+    ...[...e.attributes].filter(a=>a.name.startsWith('data-')&&a.name!=='data-jarvis-id').map(a=>a.value)].join(' ');
+  if(!(own+' '+attrs).toLowerCase().includes(q))continue;
+  const c=clickable(e);if(seen.has(c))continue;seen.add(c);
+  const r=c.getBoundingClientRect();if(r.width<1&&r.height<1&&!vis(e))continue;
+  hits.push(describe(c,tag(c))+(c!==e?'  ← matched: "'+clean(own||attrs).slice(0,60)+'"':''))}
+return JSON.stringify(hits)})()
+"""
+
+RESOLVE = r"""
+const resolve=(k)=>{if(/^\d+$/.test(k)){const e=document.querySelector(`[data-jarvis-id="${k}"]`);if(e)return e}
+  const q=String(k).toLowerCase();let best=null,score=1e9;
+  for(const e of document.querySelectorAll('body *')){const l=label(e).toLowerCase();
+    const own=[...e.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ').toLowerCase();
+    const a=[e.getAttribute('alt'),e.getAttribute('aria-label'),e.getAttribute('title')].join(' ').toLowerCase();
+    if(!(l.includes(q)||own.includes(q)||a.includes(q)))continue;const c=clickable(e);if(!vis(c))continue;
+    const s=(l===q||own.trim()===q?0:100)+label(c).length;if(s<score){score=s;best=c}}return best};
+"""
+
+CLICK_JS = COMMON + RESOLVE + r"""
+return (()=>{const e=resolve(__K__);if(!e)return 'NOT FOUND';e.scrollIntoView({block:'center',inline:'center'});
+const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;
+// Click whatever is really on top at that point (overlays/click areas), like a real mouse would.
+const hit=document.elementFromPoint(x,y);const target=hit||e;
+if(__REAL__)return JSON.stringify({x,y,label:label(e),sx:window.screenX,sy:window.screenY,
+  chromeTop:window.outerHeight-window.innerHeight,dpr:window.devicePixelRatio});
+const o={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};
+for(const t of ['pointerover','pointerenter','mouseover','pointerdown','mousedown'])target.dispatchEvent(t.startsWith('pointer')?new PointerEvent(t,{...o,pointerId:1,isPrimary:true}):new MouseEvent(t,o));
+if(target.focus)target.focus({preventScroll:true});
+for(const t of ['pointerup','mouseup'])target.dispatchEvent(t.startsWith('pointer')?new PointerEvent(t,{...o,pointerId:1,isPrimary:true}):new MouseEvent(t,o));
+target.click();return 'clicked: '+label(e)+(target!==e&&!e.contains(target)?' (via overlay '+target.tagName.toLowerCase()+'.'+String(target.className).split(' ')[0]+')':'')})()
+"""
+
+FOCUS_JS = COMMON + RESOLVE + r"""
+return (()=>{let e=resolve(__K__);if(!e)return 'NOT FOUND';if(!/INPUT|TEXTAREA|SELECT/.test(e.tagName)&&!e.isContentEditable){
+  const i=e.querySelector('input,textarea,[contenteditable=true]');if(i)e=i}
+e.scrollIntoView({block:'center'});e.focus();if(e.select)e.select();return 'focused: '+label(e)})()
+"""
+
+SCROLL_JS = COMMON + RESOLVE + r"""
+return (()=>{const dir=__D__;let el=__K__?resolve(__K__):document.elementFromPoint(innerWidth/2,innerHeight/2);
+const scroller=(e)=>{for(;e&&e!==document.body;e=e.parentElement){const s=getComputedStyle(e);
+  if(/(auto|scroll)/.test(s.overflowY)&&e.scrollHeight>e.clientHeight+5)return e}return document.scrollingElement};
+const s=scroller(el);const h=s===document.scrollingElement?innerHeight:s.clientHeight;
+if(dir==='top')s.scrollTop=0;else if(dir==='bottom')s.scrollTop=s.scrollHeight;else s.scrollBy(0,(dir==='up'?-1:1)*h*0.8);
+return `scrolled ${dir} (${Math.round(s.scrollTop)}/${s.scrollHeight-h})`})()
+"""
+
+KEY_JS = r"""
+return (()=>{const k=__K__;const e=document.activeElement||document.body;
+const codes={Enter:13,Escape:27,Tab:9,ArrowDown:40,ArrowUp:38,ArrowLeft:37,ArrowRight:39,Backspace:8,Space:32};
+for(const t of ['keydown','keypress','keyup'])e.dispatchEvent(new KeyboardEvent(t,{key:k==='Space'?' ':k,code:k,keyCode:codes[k]||0,which:codes[k]||0,bubbles:true}));
+if(k==='Enter'&&e.form&&e.form.requestSubmit)try{e.form.requestSubmit()}catch(_){};return 'pressed '+k})()
+"""
+
+
+def osa(script):
+    subprocess.run(["osascript", "-e", script], capture_output=True)
+
+
+def activate_chrome():
+    osa('tell application "Google Chrome" to activate')
+    time.sleep(0.15)
+
+
+def cmd_read(all_=False):
+    d = json.loads(page_js(READ_JS.replace("__ALL__", "true" if all_ else "false")))
+    print(f"TITLE: {d['title']}\nURL: {d['url']}")
+    for dl in d["dialogs"]:
+        print(f"DIALOG: {dl}")
+    print(f"\nTEXT:\n{d['text']}\n\nELEMENTS (use with: chrome click N):")
+    print("\n".join(d["elements"]))
+
+
+def cmd_find(q):
+    hits = json.loads(page_js(FIND_JS.replace("__Q__", json.dumps(q))))
+    print("\n".join(hits) if hits else f"no element matching {q!r} (try: chrome scroll down, or a shorter query)")
+
+
+def cmd_click(k, real=False):
+    r = page_js(CLICK_JS.replace("__K__", json.dumps(k)).replace("__REAL__", "true" if real else "false"))
+    if not real or r == "NOT FOUND":
+        print(r); return
+    d = json.loads(r)
+    x = d["sx"] + d["x"]
+    y = d["sy"] + d["chromeTop"] + d["y"]
+    activate_chrome()
+    subprocess.run(["/opt/homebrew/bin/cliclick", f"c:{int(x)},{int(y)}"])
+    print(f"real-clicked: {d['label']} at {int(x)},{int(y)}")
+
+
+def cmd_type(k, text, enter=False):
+    print(page_js(FOCUS_JS.replace("__K__", json.dumps(k))))
+    activate_chrome()
+    esc = text.replace("\\", "\\\\").replace('"', '\\"')
+    osa(f'tell application "System Events" to keystroke "{esc}"')
+    if enter:
+        time.sleep(0.1)
+        osa('tell application "System Events" to key code 36')
+    print(f"typed {text!r}" + (" + Enter" if enter else ""))
+
+
+def cmd_key(k):
+    names = {"enter": 36, "return": 36, "escape": 53, "esc": 53, "tab": 48, "space": 49,
+             "arrowdown": 125, "down": 125, "arrowup": 126, "up": 126, "arrowleft": 123, "left": 123,
+             "arrowright": 124, "right": 124, "backspace": 51, "delete": 51}
+    code = names.get(k.lower())
+    if code is None:
+        print(page_js(KEY_JS.replace("__K__", json.dumps(k)))); return
+    activate_chrome()
+    osa(f'tell application "System Events" to key code {code}')
+    print(f"pressed {k}")
+
+
+def cmd_scroll(direction, k=None):
+    print(page_js(SCROLL_JS.replace("__D__", json.dumps(direction)).replace("__K__", json.dumps(k) if k else "null")))
+
+
+def cmd_wait(text, secs=10.0):
+    end = time.time() + secs
+    q = json.dumps(text.lower())
+    while time.time() < end:
+        if page_js(f"return document.body.innerText.toLowerCase().includes({q})?'yes':'no'") == "yes":
+            print(f"found {text!r}"); return
+        time.sleep(0.4)
+    print(f"timed out waiting for {text!r}")
+
+
+def cmd_shot():
+    b = jxa("""function run(){const se=Application('System Events');const p=se.processes.byName('Google Chrome');
+      const w=p.windows[0];const pos=w.position(),sz=w.size();return pos.concat(sz).join(',')}""")
+    activate_chrome()
+    subprocess.run(["screencapture", "-x", "-R", b, "/tmp/jarvis-chrome.png"])
+    print(f"/tmp/jarvis-chrome.png (window at {b}, in points; image is 2x pixels on Retina)")
+
+
+def cmd_enable_js():
+    activate_chrome()
+    r = subprocess.run(["osascript", "-e", '''tell application "System Events" to tell process "Google Chrome"
+        set mi to menu item "Allow JavaScript from Apple Events" of menu 1 of menu item "Developer" of menu 1 of menu bar item "View" of menu bar 1
+        if (value of attribute "AXMenuItemMarkChar" of mi) is missing value then click mi
+      end tell'''], capture_output=True, text=True)
+    time.sleep(0.5)
+    ok = subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to execute active tab of front window javascript "1+1"'],
+                        capture_output=True, text=True)
+    print("JavaScript from Apple Events: ON" if ok.returncode == 0 else
+          "Still OFF for this profile (it may be blocked by a school/work policy). Use chrome shot + cliclick instead.")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__); return
+    c, rest = a[0], a[1:]
+    flags = {x for x in rest if x.startswith("--")}
+    rest = [x for x in rest if not x.startswith("--")]
+    if c == "tabs": cmd_tabs()
+    elif c == "open": cmd_open(rest[0], new="--new" in flags)
+    elif c == "focus": focus(*map(int, rest[0].split(":"))); print("focused", rest[0])
+    elif c == "read": cmd_read("--all" in flags)
+    elif c == "find": cmd_find(" ".join(rest))
+    elif c == "click": cmd_click(" ".join(rest), real="--real" in flags)
+    elif c == "type": cmd_type(rest[0], " ".join(rest[1:]), enter="--enter" in flags)
+    elif c == "key": cmd_key(rest[0])
+    elif c == "scroll": cmd_scroll(rest[0] if rest else "down", " ".join(rest[1:]) or None)
+    elif c == "wait": cmd_wait(rest[0], float(rest[1]) if len(rest) > 1 else 10)
+    elif c == "js":
+        code = sys.stdin.read() if rest == ["-"] else " ".join(rest)
+        print(page_js("return eval(" + json.dumps(code) + ")"))
+    elif c == "shot": cmd_shot()
+    elif c == "enable-js": cmd_enable_js()
+    else:
+        print(__doc__); sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

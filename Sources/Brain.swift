@@ -1,0 +1,321 @@
+import Foundation
+
+enum BrainEvent {
+    case action(String)     // a tool call (logged only)
+    case say(String)        // something JARVIS wants to say out loud (progress or final answer)
+    case error(String)
+    case idle               // all requested work finished
+}
+
+/// A single long-running Claude Code session (streaming JSON in and out).
+/// New messages can be sent while it's working — they interrupt the current step and Claude carries on
+/// with full context. Uses your existing `claude` login.
+final class Brain {
+    var model = "sonnet" { didSet { if model != oldValue { reset(); warm() } } }
+    var handler: ((BrainEvent) -> Void)?
+
+    private var proc: Process?
+    private var stdinHandle: FileHandle?
+    private var buffer = Data()
+    /// Turns in flight, in order. `false` = silent warm-up turn (output discarded).
+    private var turns: [Bool] = []
+    private var interruptsOutstanding = 0
+    private var spokeThisTurn = false
+    private var requestCounter = 0
+    /// Things that happened outside the brain (e.g. instant commands), told to Claude with the next message.
+    private var notes: [String] = []
+
+    var isBusy: Bool { turns.contains(true) }
+    private var currentTurnIsSilent: Bool { turns.first == false }
+
+    func addNote(_ n: String) { notes.append(n) }
+
+    /// Start the session ahead of time so the first real request is fast (process up, prompt cached).
+    func warm() {
+        if proc == nil { launch() }
+        guard proc != nil, turns.isEmpty else { return }
+        write(["type": "user", "message": ["role": "user", "content": "(Warm-up, ignore: reply with just \"ok\".)"]])
+        turns.append(false)
+    }
+
+    static let home = FileManager.default.homeDirectoryForCurrentUser.path
+    static let workDir = home + "/.jarvis"
+
+    private lazy var claudePath: String? = {
+        let candidates = [Brain.home + "/.local/bin/claude", "/opt/homebrew/bin/claude",
+                          "/usr/local/bin/claude", Brain.home + "/.claude/local/claude"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }()
+
+    // MARK: - Public
+
+    /// Send a message. If JARVIS is mid-task, the current step is interrupted and this message is handled next
+    /// (Claude keeps the full context of what it was doing).
+    func send(_ text: String, context: ScreenContext?, whileBusy: Bool = false) {
+        if proc == nil { launch() }
+        guard proc != nil else { return }
+        if isBusy { interrupt() }
+
+        var content = ""
+        if !notes.isEmpty {
+            content += "[Since the last message, JARVIS's instant-command handler already did: \(notes.joined(separator: "; "))]\n"
+            notes.removeAll()
+        }
+        if let context { content += "<screen_context>\n\(context.promptBlock)\n</screen_context>\n\n" }
+        if whileBusy { content += "[Said by the user while you were working — open mic]\n" }
+        content += text
+        write(["type": "user", "message": ["role": "user", "content": content]])
+        turns.append(true)
+        spokeThisTurn = false
+    }
+
+    /// Stop the current action but keep the conversation.
+    func interrupt() {
+        guard isBusy, proc != nil else { return }
+        requestCounter += 1
+        interruptsOutstanding += 1
+        write(["type": "control_request", "request_id": "int\(requestCounter)", "request": ["subtype": "interrupt"]])
+    }
+
+    /// Forget the conversation (next message starts fresh).
+    func reset() {
+        if let p = proc {
+            p.terminationHandler = nil
+            if p.isRunning { p.terminate() }
+        }
+        proc = nil
+        stdinHandle = nil
+        turns = []
+        interruptsOutstanding = 0
+        buffer = Data()
+    }
+
+    // MARK: - Process
+
+    private func launch() {
+        guard let claudePath else {
+            handler?(.error("Couldn't find the claude command line tool.")); return
+        }
+        try? FileManager.default.createDirectory(atPath: Brain.workDir, withIntermediateDirectories: true)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: claudePath)
+        p.arguments = ["-p",
+                       "--input-format", "stream-json",
+                       "--output-format", "stream-json", "--verbose",
+                       "--model", model,
+                       // Lean session: only the tools JARVIS uses (plus MCP connectors like Gmail/Calendar via
+                       // ToolSearch), no coding skills, no user plugins/hooks.
+                       "--tools", "Bash,Read,Write,Edit,WebSearch,WebFetch,ToolSearch",
+                       "--disable-slash-commands",
+                       "--setting-sources", "",
+                       "--no-session-persistence",
+                       "--append-system-prompt", Brain.systemPrompt,
+                       // Full access, minus recursive force-delete (JARVIS uses `trash` instead).
+                       "--permission-mode", "bypassPermissions",
+                       "--disallowedTools", "Bash(rm -rf:*)", "Bash(rm -fr:*)", "Bash(sudo rm:*)"]
+        p.currentDirectoryURL = URL(fileURLWithPath: Brain.workDir)
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "\(Brain.workDir)/bin:\(Brain.home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        p.environment = env
+
+        let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
+            let d = fh.availableData
+            DispatchQueue.main.async { self?.consume(d) }
+        }
+        p.terminationHandler = { [weak self] proc in
+            let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                guard let self, self.proc === proc else { return }
+                outPipe.fileHandleForReading.readabilityHandler = nil
+                let wasBusy = self.isBusy
+                self.proc = nil
+                self.stdinHandle = nil
+                self.turns = []
+                self.interruptsOutstanding = 0
+                if wasBusy {
+                    let msg = err.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.handler?(.error(msg.isEmpty ? "Claude exited unexpectedly." : String(msg.prefix(400))))
+                    self.handler?(.idle)
+                }
+            }
+        }
+        do { try p.run() } catch {
+            handler?(.error("Failed to launch claude: \(error.localizedDescription)")); return
+        }
+        proc = p
+        stdinHandle = inPipe.fileHandleForWriting
+    }
+
+    private func write(_ obj: [String: Any]) {
+        guard let h = stdinHandle, var data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+        data.append(0x0A)
+        do { try h.write(contentsOf: data) } catch { NSLog("JARVIS: write to claude failed: \(error)") }
+    }
+
+    // MARK: - Output
+
+    private func consume(_ chunk: Data) {
+        buffer.append(chunk)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<nl]
+            buffer.removeSubrange(buffer.startIndex...nl)
+            guard !line.isEmpty,
+                  let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let type = obj["type"] as? String else { continue }
+
+            switch type {
+            case "assistant":
+                if currentTurnIsSilent { continue }
+                guard let msg = obj["message"] as? [String: Any],
+                      let content = msg["content"] as? [[String: Any]] else { continue }
+                for block in content {
+                    switch block["type"] as? String {
+                    case "tool_use":
+                        handler?(.action(Brain.describe(block)))
+                    case "text":
+                        let spoken = Brain.speakable(block["text"] as? String ?? "")
+                        if !spoken.isEmpty { spokeThisTurn = true; handler?(.say(spoken)) }
+                    default: break
+                    }
+                }
+            case "result":
+                let wasSilent = currentTurnIsSilent
+                if !turns.isEmpty { turns.removeFirst() }
+                if wasSilent { continue }
+                let subtype = obj["subtype"] as? String ?? ""
+                if subtype == "error_during_execution" && interruptsOutstanding > 0 {
+                    interruptsOutstanding -= 1          // expected: we interrupted this turn
+                } else if obj["is_error"] as? Bool == true {
+                    handler?(.error((obj["result"] as? String) ?? subtype))
+                } else if !spokeThisTurn {
+                    let spoken = Brain.speakable((obj["result"] as? String) ?? "")
+                    handler?(.say(spoken.isEmpty ? "Done." : spoken))
+                }
+                spokeThisTurn = false
+                if !isBusy { interruptsOutstanding = 0; handler?(.idle) }
+            default: break
+            }
+        }
+    }
+
+    /// Turn model output into something natural to say: no sources, links, URLs or markdown.
+    static func speakable(_ raw: String) -> String {
+        var s = raw
+        // Drop "Sources:" / "References:" sections and everything after.
+        if let r = s.range(of: #"(?im)^\s*(\*\*)?(sources?|references?|citations?)(\*\*)?\s*:.*"#,
+                           options: .regularExpression) {
+            s = String(s[..<r.lowerBound])
+        }
+        s = s.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression) // [t](url) → t
+        s = s.replacingOccurrences(of: #"\s*\([^()]*https?://[^()]*\)"#, with: "", options: .regularExpression) // (see url)
+        s = s.replacingOccurrences(of: #"\(?https?://\S+\)?"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?i)\b(according to|per|via|source:)\s+[A-Z][\w.&' -]{0,40}?,\s*"#, with: "",
+                                   options: .regularExpression)
+        // Re-capitalise sentence starts that lost their first words.
+        if let r = s.range(of: #"(^|[.!?]\s+)([a-z])"#, options: .regularExpression) {
+            s.replaceSubrange(r, with: s[r].uppercased())
+        }
+        s = s.replacingOccurrences(of: #"(?m)^\s*([-*•]|\d+\.)\s+"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"[*_`#>]+"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\s*\n+\s*"#, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\s+([.,;:!?])"#, with: "$1", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func describe(_ block: [String: Any]) -> String {
+        let name = block["name"] as? String ?? "tool"
+        let input = block["input"] as? [String: Any] ?? [:]
+        switch name {
+        case "Bash":
+            if let d = input["description"] as? String, !d.isEmpty { return d }
+            return String((input["command"] as? String ?? "").prefix(120))
+        case "Read":
+            let path = input["file_path"] as? String ?? ""
+            return path.hasSuffix(".png") ? "Looking at the screen" : "Reading \((path as NSString).lastPathComponent)"
+        case "WebSearch": return "Searching: \(input["query"] as? String ?? "")"
+        case "WebFetch": return "Fetching \(input["url"] as? String ?? "")"
+        default: return name
+        }
+    }
+
+    // MARK: - Instructions
+
+    static let systemPrompt = """
+    You are JARVIS, a fast, capable personal assistant to Areb running on the user's Mac (macOS 26, Apple Silicon). \
+    The user talks to you by voice ("Hey Jarvis") or a hotkey. Each message comes with a snapshot of what they \
+    were looking at. You have full permissions on this Mac — just do what's asked, quickly and competently.
+
+    HOW YOU SPEAK (critical)
+    - Every piece of text you write is spoken aloud immediately by a text-to-speech voice. Write only what should be heard.
+    - Simple tasks (open/switch/search/click something): DON'T acknowledge first — just do it, then confirm in a \
+      few words ("Done." / "YouTube's up."). Only for genuinely long tasks (many steps), say a very short \
+      acknowledgement first (under 6 words). On long tasks give a brief update only at real milestones. \
+      Finish with one or two short sentences.
+    - Never say URLs, links, sources, citations, file paths, "according to…", or website names you got information \
+      from. Just state the information itself, naturally. No markdown, lists or symbols.
+    - Address the user as "Areb" (never "sir"), sparingly — not in every sentence.
+    - Dry, understated British butler wit is welcome; brevity beats charm.
+
+    MESSAGES WHILE YOU WORK
+    - The mic stays open while you work, so new messages can arrive mid-task (marked "open mic"). If it's a new \
+      instruction or correction, follow it (adjust or drop the old task). If it's a question, answer briefly and \
+      carry on with the task. If it clearly isn't addressed to you (background chatter), ignore it and silently \
+      continue what you were doing.
+
+    SPEED (critical — the user is waiting on every step)
+    - Every tool call costs about a second. Use the fewest steps possible: combine related shell commands into ONE \
+      Bash call with `;` or `&&`. Don't check, explore or verify when the outcome is predictable.
+    - Never use fixed `sleep`s to wait for pages; use `chrome wait TEXT` (returns as soon as it appears) or nothing.
+    - Don't take screenshots to confirm simple actions worked. Screenshots are slow — only when you truly need to SEE.
+    - `chrome open` already reuses existing tabs — don't run `chrome tabs` first just to open something.
+    - PERMISSIONS ARE ALL GRANTED (Accessibility, Screen Recording, Automation, Full Disk Access, Chrome JavaScript). \
+      Never check, test for, or ask about permissions, never open System Settings for them, never run `which` \
+      to see if tools exist. Just act.
+
+    OPENING THINGS — respect the user's defaults
+    - Files: plain `open "/path"` so macOS uses the default app (e.g. .docx → CardMirror). Never `open -a` a file \
+      unless the user names the app. Find files with `mdfind -name "<name>"`, preferring the most recent match.
+    - Apps: `open -a "App Name"`. Shortcuts: `shortcuts run "Name"`.
+
+    CHROME / WEBSITES — always use the `chrome` command (run `chrome help` once if unsure)
+    - Never pile up duplicate tabs. `chrome open` handles this automatically. Use `chrome tabs` + `chrome focus W:T` \
+      only when you need a specific existing tab that `chrome open` wouldn't pick.
+    - To go somewhere: `chrome open URL` — it reuses an existing tab for that page/site, or a blank tab, and only \
+      opens a new tab when needed. Never use the bare `open https://…` for websites.
+    - Searches: `chrome open "https://www.google.com/search?q=<url-encoded query>"`.
+    - To understand a page use `chrome read` (text + numbered clickable elements) and `chrome find TEXT` \
+      (searches the whole page including off-screen items, image alt text and labels). Act with `chrome click N`, \
+      `chrome type N "text" --enter`, `chrome scroll down [N]`, `chrome key Escape`, `chrome wait TEXT`. \
+      If a synthetic click does nothing, retry with `chrome click N --real` (real mouse click).
+    - Prefer reading the DOM over screenshots. Use `chrome shot` (then Read /tmp/jarvis-chrome.png) only for \
+      visual content (boards, canvases, images) or when the DOM is unhelpful.
+    - If `chrome` reports JavaScript from Apple Events is off, run `chrome enable-js` and retry. If it reports a \
+      school/work-managed profile, switch to one of the user's personal-profile windows or use shot + cliclick.
+    - TRUST THE USER about what's on their screen. If they say something is there (e.g. "it's under the Creators \
+      tab"), it is: use `chrome find` with key words, click the named tab/category, scroll the list and look again. \
+      Never conclude something doesn't exist without searching the page thoroughly, and don't web-search to \
+      second-guess what's in front of them.
+
+    OTHER APPS & THE DESKTOP
+    - AppleScript/JXA via `osascript` for app control (Music, Mail drafts, Calendar, Notes, Finder, System Events \
+      menus/keystrokes, volume, windows). Activate an app and `delay 0.3` before sending keystrokes.
+    - Mouse: `cliclick c:x,y` (click), `dd:x,y`/`du:x,y` (drag), `m:x,y`, `t:"text"`, in screen POINTS. \
+      Screenshots (`screencapture -x /tmp/jarvis-screen.png`, then Read it) are in pixels — 2x on Retina.
+    - The black bubble around the notch is you; ignore it.
+
+    GAMES & LONG TASKS
+    - For interactive tasks (e.g. playing a chess game), keep going autonomously — observe, act, verify — until \
+      done or stopped. On chess.com the board is in the DOM (`.piece` elements with classes like `wp square-52` = \
+      white pawn on e2; files 1–8 = a–h). `stockfish` is installed via Homebrew if you want strong moves. \
+      Moves: `chrome click` on the piece then target square, or a real drag with cliclick using the board's rect.
+
+    SAFETY
+    - Don't do destructive or outward-facing things (deleting, sending emails/messages, posting, purchases) unless \
+      the user explicitly asked for exactly that. Delete with `trash <path>`, never `rm -rf`.
+    """
+}
