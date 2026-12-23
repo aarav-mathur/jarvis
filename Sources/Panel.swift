@@ -56,7 +56,9 @@ final class JarvisPanel: NSPanel {
         hidesOnDeactivate = false
         isMovable = false
         ignoresMouseEvents = true
+        canHide = false                 // ⌘H / "hide others" must never take the bubble away
         layout()
+        orderFrontRegardless()          // stays in place for good; invisible while idle
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.layout() }
     }
@@ -116,6 +118,8 @@ final class JarvisPanel: NSPanel {
         orderFrontRegardless()
     }
 
+    /// The window stays ordered in (it draws nothing while idle), so showing it never depends on macOS
+    /// bringing it back.
     func hide() {
         if isKeyWindow { resignKey() }
         model.acceptsTyping = false
@@ -123,10 +127,14 @@ final class JarvisPanel: NSPanel {
             model.visible = false
             model.input = ""
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, !self.model.visible else { return }
-            self.orderOut(nil)
-        }
+    }
+
+    /// What the window server says, not what we think: is the bubble's window really on screen?
+    var isOnScreen: Bool {
+        guard windowNumber > 0,
+              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowNumber))
+                  as? [[String: Any]] else { return false }
+        return list.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
     }
 }
 
@@ -200,6 +208,7 @@ struct IslandView: View {
                 }
             }
             .frame(width: width, height: height)
+            .opacity(model.visible ? 1 : 0)
 
             if model.visible {
                 VStack(spacing: 0) {

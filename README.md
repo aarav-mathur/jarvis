@@ -9,7 +9,7 @@ The brain is [Claude Code](https://claude.com/claude-code) running headless, so 
 - **Wake word + hotkey** — on-device speech recognition listens for "Hey Jarvis"; ⌥Space opens it too (and you can type instead of talk).
 - **Notch bubble UI** — a black Dynamic-Island-style bubble grows out of the notch. No windows, no text on screen:
   - spinning ring = working · green bars = you're talking · blue bars = JARVIS is talking · dots = working quietly
-- **Talk while it works** — the mic stays open mid-task; corrections and questions go straight in without the wake word. Say "Jarvis, …" to cut in while it's speaking.
+- **Wake word every time** — nothing is taken as a command without "Jarvis" or ⌥Space, so conversations around it are ignored. Say "Jarvis, …" to add or correct something while it works or talks.
 - **Voice controls** — "Be quiet, Jarvis" stops speech; "Stop, Jarvis" stops the current action.
 - **Instant commands** — "open Chrome", "open YouTube", "search for …", "close this tab", volume — handled locally with no AI round-trip.
 - **Context-aware** — knows the frontmost app, window title, browser URL and selected text when summoned.
@@ -22,7 +22,7 @@ The brain is [Claude Code](https://claude.com/claude-code) running headless, so 
 Sources/
   main.swift          app entry (menu-bar app, no Dock icon)
   AppDelegate.swift   orchestration: mic ↔ brain ↔ voice, menu bar, state
-  Listener.swift      wake word, command capture, open mic, voice controls
+  Listener.swift      wake word, command capture, voice controls
   Brain.swift         persistent `claude -p` stream-json session + system prompt
   FastPath.swift      instant local handling of simple commands
   Voice.swift         Kokoro TTS client with a speech queue + level metering

@@ -15,17 +15,13 @@ final class Listener {
     var wakeEnabled = true
 
     var onWake: (() -> Void)?
-    var onPartial: ((String) -> Void)?
-    var onCommand: ((String, Bool) -> Void)?   // (text, heard on open mic while busy)
+    var onCommand: ((String) -> Void)?
     var onCommandAbandoned: (() -> Void)?
     var onStatus: ((String) -> Void)?
     var onControl: ((Control) -> Void)?
     var onLevel: ((Double) -> Void)?
     /// "Jarvis, …" said while JARVIS is talking: cut in. Argument = words heard after "Jarvis" so far.
     var onBargeIn: ((String) -> Void)?
-
-    /// Open-mic capture (while JARVIS works): no wake word needed, never gives up for silence.
-    private(set) var openMic = false
 
     /// Seconds of silence that end a spoken command.
     var silenceTimeout: TimeInterval = 1.5
@@ -167,25 +163,18 @@ final class Listener {
     // MARK: - Public control
 
     /// Start capturing a command right away (hotkey, mic button, follow-up).
-    func beginCommand(prefix: String = "", noSpeechTimeout: TimeInterval = 8, openMic: Bool = false) {
+    func beginCommand(prefix: String = "", noSpeechTimeout: TimeInterval = 8) {
         guard engineWanted else { return }
         clearTimers()
-        self.openMic = openMic
         mode = .command
         committed = prefix
         commandText = prefix
         startTask()
-        onPartial?(commandText)
         if commandText.isEmpty {
-            let timeout = openMic ? 45 : noSpeechTimeout
-            noSpeechTimer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] _ in
+            noSpeechTimer = Timer.scheduledTimer(withTimeInterval: noSpeechTimeout, repeats: false) { [weak self] _ in
                 guard let self, self.mode == .command, self.commandText.isEmpty else { return }
-                if self.openMic {
-                    self.beginCommand(openMic: true)     // keep listening with a fresh recognizer
-                } else {
-                    self.pause()
-                    self.onCommandAbandoned?()
-                }
+                self.pause()
+                self.onCommandAbandoned?()
             }
         } else {
             armSilenceTimer()
@@ -205,7 +194,6 @@ final class Listener {
 
     func pause() {
         clearTimers()
-        openMic = false
         mode = .paused
         endTask()
     }
@@ -226,7 +214,8 @@ final class Listener {
 
     func resume() {
         guard engineWanted else { return }
-        if wakeEnabled { enterWake() } else { pause() }
+        if !wakeEnabled { pause() }
+        else if mode != .wake { enterWake() }     // already listening: don't cut off a "Jarvis" mid-word
     }
 
     // MARK: - Modes
@@ -322,15 +311,9 @@ final class Listener {
             // Start a clean task for the command so nothing before the wake word leaks in.
             beginCommand(prefix: Self.clean(after))
         case .command:
-            if openMic, let c = Self.control(in: text, allowAfterWakeWord: true) {
-                beginCommand(openMic: true)
-                onControl?(c)
-                return
-            }
             let joined = [committed, Self.clean(text)].filter { !$0.isEmpty }.joined(separator: " ")
             guard joined != commandText else { return }
             commandText = joined
-            onPartial?(joined)
             if !joined.isEmpty {
                 noSpeechTimer?.invalidate()
                 armSilenceTimer()
@@ -349,9 +332,8 @@ final class Listener {
     private func finishCommand() {
         guard mode == .command, !commandText.isEmpty else { return }
         let cmd = commandText
-        let wasOpenMic = openMic
         pause()
-        onCommand?(cmd, wasOpenMic)
+        onCommand?(cmd)
     }
 
     private func clearTimers() {

@@ -64,7 +64,7 @@ final class Brain {
         if let context, !context.promptBlock.isEmpty {
             content += "<screen_context>\n\(context.promptBlock)\n</screen_context>\n\n"
         }
-        if whileBusy { content += "[Said by the user while you were working — open mic]\n" }
+        if whileBusy { content += "[Said by the user while you were working]\n" }
         content += text
         write(["type": "user", "message": ["role": "user", "content": content]])
         turns.append(true)
@@ -193,7 +193,8 @@ final class Brain {
                     handler?(.error((obj["result"] as? String) ?? subtype))
                 } else if !spokeThisTurn {
                     let spoken = Brain.speakable((obj["result"] as? String) ?? "")
-                    handler?(.say(spoken.isEmpty ? "Done." : spoken))
+                    let raw = (obj["result"] as? String) ?? ""
+                    if !spoken.isEmpty { handler?(.say(spoken)) } else if raw.isEmpty { handler?(.say("Done.")) }
                 }
                 spokeThisTurn = false
                 if !isBusy { interruptsOutstanding = 0; handler?(.idle) }
@@ -224,7 +225,8 @@ final class Brain {
         s = s.replacingOccurrences(of: #"\s*\n+\s*"#, with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: #"\s+([.,;:!?])"#, with: "$1", options: .regularExpression)
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.contains { $0.isLetter || $0.isNumber } ? s : ""      // never "speak" a bare "…"
     }
 
     private static func describe(_ block: [String: Any]) -> String {
@@ -262,10 +264,9 @@ final class Brain {
     - Dry, understated British butler wit is welcome; brevity beats charm.
 
     MESSAGES WHILE YOU WORK
-    - The mic stays open while you work, so new messages can arrive mid-task (marked "open mic"). If it's a new \
-      instruction or correction, follow it (adjust or drop the old task). If it's a question, answer briefly and \
-      carry on with the task. If it clearly isn't addressed to you (background chatter), ignore it and silently \
-      continue what you were doing.
+    - The user can say "Jarvis" and speak while you're working. If it's a new instruction or correction, follow \
+      it (adjust or drop the old task). If it's a question, answer briefly and carry on with the task.
+    - After you finish, you are not listening until they say "Jarvis" again.
 
     SPEED (critical — the user is waiting on every step)
     - Every tool call costs about a second. Use the fewest steps possible: combine related shell commands into ONE \
