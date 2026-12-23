@@ -8,6 +8,8 @@ struct ScreenContext {
     var windowTitle = ""
     var url = ""
     var selectedText = ""
+    /// Extra lines JARVIS should know (e.g. what's on the teaching display).
+    var notes: [String] = []
 
     var summary: String {
         var s = appName
@@ -16,10 +18,12 @@ struct ScreenContext {
     }
 
     var promptBlock: String {
-        var lines = ["Frontmost app: \(appName) (\(bundleID))"]
+        var lines: [String] = []
+        if !appName.isEmpty { lines.append("Frontmost app: \(appName) (\(bundleID))") }
         if !windowTitle.isEmpty { lines.append("Focused window title: \(windowTitle)") }
         if !url.isEmpty { lines.append("Current browser URL: \(url)") }
         if !selectedText.isEmpty { lines.append("Selected text:\n\"\"\"\n\(selectedText.prefix(4000))\n\"\"\"") }
+        lines += notes
         return lines.joined(separator: "\n")
     }
 }

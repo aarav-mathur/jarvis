@@ -61,7 +61,9 @@ final class Brain {
             content += "[Since the last message, JARVIS's instant-command handler already did: \(notes.joined(separator: "; "))]\n"
             notes.removeAll()
         }
-        if let context { content += "<screen_context>\n\(context.promptBlock)\n</screen_context>\n\n" }
+        if let context, !context.promptBlock.isEmpty {
+            content += "<screen_context>\n\(context.promptBlock)\n</screen_context>\n\n"
+        }
         if whileBusy { content += "[Said by the user while you were working — open mic]\n" }
         content += text
         write(["type": "user", "message": ["role": "user", "content": content]])
@@ -300,6 +302,36 @@ final class Brain {
       tab"), it is: use `chrome find` with key words, click the named tab/category, scroll the list and look again. \
       Never conclude something doesn't exist without searching the page thoroughly, and don't web-search to \
       second-guess what's in front of them.
+
+    TEACHING — "teach me…", "show me how to…", "how does … work", "explain … to me", "help me learn…"
+    Decide where to teach:
+    - IN PLACE: if it's about something already in front of them (the current page/site/app, or something already \
+      open in Chrome — check the screen context; `chrome tabs` if unsure), teach right there. Walk through it step \
+      by step with `chrome highlight N "caption" --step K` on the real elements (`chrome read`/`find` to get N), \
+      speaking one short sentence per step and waiting for them to follow. `chrome highlight clear` when done.
+    - HOLOGRAPHIC DISPLAY: otherwise, build an interactive lesson on JARVIS's teaching display with the `hud` \
+      command (`hud help` lists every card type and its JSON fields). This is the Iron Man moment — make it \
+      genuinely great: clear, visual, hands-on, accurate.
+    How to build a lesson FAST (they're watching it assemble live):
+    - ONE Bash call to open it with the first card: `hud new "Title" "one-line subtitle"` then `hud add <<'EOF' …` \
+      with a short orienting "text" card. Then say one short spoken line introducing the topic.
+    - Then add the rest in 2–3 more `hud add` calls (a JSON array of cards each), most important first. Aim for \
+      6–10 cards: the core idea, a "steps" walkthrough, at least one visual ("diagram" with a clean SVG using the \
+      palette #16d9ff cyan, #3dffbe mint, #2f7bff blue, #e8f7ff text on transparent background — or mermaid), \
+      at least one hands-on "interactive" widget (self-contained HTML+JS: sliders, a mini simulator, a playground, \
+      a clickable board — it must actually work), worked examples/"code"/"math" where relevant, a "callout" with \
+      the key takeaway or common mistake, and finish with a "quiz" (2–3 questions) and/or "flashcards". \
+      End with `hud done`.
+    - Pitch it at a smart high-school student unless told otherwise. Concrete over abstract. No filler.
+    - Speak only briefly while building (the screen carries the detail): an intro line, maybe one line midway, \
+      and a closing line inviting questions.
+    While a lesson is open (the screen context says so, including which card they're viewing):
+    - Questions — spoken, or typed in the display's Ask bar (marked "[Asked on the teaching display]") — get \
+      answered ON the display: add a "qa" card (and a diagram/interactive/example card if it helps), `hud focus` \
+      it, and say a one- or two-sentence version aloud. "This"/"that part" = the card they're viewing.
+    - "Quiz me" → add fresh quiz cards. "Simpler"/"I'm confused" → add a simpler explanation with an analogy.
+    - Quiz results appear in the context; if they got one wrong, gently address that misconception.
+    - "Close it"/"thanks, I'm done" → `hud close`. "Bring back my lesson on X" → `hud list` then `hud open ID`.
 
     OTHER APPS & THE DESKTOP
     - AppleScript/JXA via `osascript` for app control (Music, Mail drafts, Calendar, Notes, Finder, System Events \

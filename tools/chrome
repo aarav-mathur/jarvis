@@ -14,6 +14,8 @@
   chrome wait TEXT [secs]         wait until TEXT appears on the page (default 10s)
   chrome js CODE | -              run JavaScript in the active tab and print the result (- = read code from stdin)
   chrome shot                     screenshot of the Chrome window → /tmp/jarvis-chrome.png
+  chrome highlight N|TEXT "caption" [--step K]   glowing JARVIS box + caption on a real page element (for teaching)
+  chrome highlight clear          remove all highlights
 """
 import json
 import subprocess
@@ -200,6 +202,36 @@ if(dir==='top')s.scrollTop=0;else if(dir==='bottom')s.scrollTop=s.scrollHeight;e
 return `scrolled ${dir} (${Math.round(s.scrollTop)}/${s.scrollHeight-h})`})()
 """
 
+HIGHLIGHT_JS = COMMON + RESOLVE + r"""
+return (()=>{const K=__K__,cap=__CAP__,stepN=__STEP__;
+let root=document.getElementById('__jarvis_hl');
+if(K==='clear'){root&&root.remove();window.__jhl=[];return 'cleared'}
+if(!root){root=document.createElement('div');root.id='__jarvis_hl';
+  root.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647';document.documentElement.appendChild(root);
+  const st=document.createElement('style');st.textContent=`
+  #__jarvis_hl .b{position:fixed;border:2px solid #16d9ff;border-radius:10px;box-shadow:0 0 0 4px rgba(22,217,255,.18),0 0 26px rgba(22,217,255,.75);
+    transition:all .25s;animation:__jp 1.6s ease-in-out infinite}
+  #__jarvis_hl .c{position:fixed;max-width:320px;background:rgba(3,14,24,.94);color:#e8f7ff;border:1px solid rgba(22,217,255,.6);border-radius:10px;
+    padding:9px 12px 9px 12px;font:600 13.5px/1.4 -apple-system,system-ui,sans-serif;box-shadow:0 0 22px rgba(22,217,255,.45);animation:__ji .35s both}
+  #__jarvis_hl .c i{font:700 10px system-ui;letter-spacing:.22em;color:#16d9ff;display:block;margin-bottom:3px;font-style:normal}
+  #__jarvis_hl .n{position:fixed;width:24px;height:24px;border-radius:50%;background:#16d9ff;color:#001018;font:800 12px system-ui;
+    display:flex;align-items:center;justify-content:center;box-shadow:0 0 14px #16d9ff}
+  @keyframes __jp{50%{box-shadow:0 0 0 7px rgba(22,217,255,.08),0 0 38px rgba(22,217,255,.95)}}
+  @keyframes __ji{from{opacity:0;transform:translateY(6px)}}`;root.appendChild(st);
+  window.__jhl=[];const loop=()=>{if(!document.getElementById('__jarvis_hl'))return;for(const h of window.__jhl)h.place();requestAnimationFrame(loop)};loop()}
+const e=resolve(K);if(!e)return 'NOT FOUND';e.scrollIntoView({block:'center',behavior:'smooth'});
+const b=document.createElement('div');b.className='b';const c=document.createElement('div');c.className='c';
+c.innerHTML='<i>JARVIS'+(stepN?' · STEP '+stepN:'')+'</i>';c.appendChild(document.createTextNode(cap||''));
+const n=document.createElement('div');n.className='n';n.textContent=stepN||'';if(!stepN)n.style.display='none';
+root.append(b,n);if(cap)root.append(c);
+const h={place(){const r=e.getBoundingClientRect();const p=6;
+  Object.assign(b.style,{left:r.left-p+'px',top:r.top-p+'px',width:r.width+2*p+'px',height:r.height+2*p+'px'});
+  Object.assign(n.style,{left:r.left-p-12+'px',top:r.top-p-12+'px'});
+  const below=r.bottom+14+c.offsetHeight<innerHeight;const x=Math.max(8,Math.min(innerWidth-c.offsetWidth-8,r.left));
+  Object.assign(c.style,{left:x+'px',top:(below?r.bottom+12:r.top-c.offsetHeight-12)+'px'})}};
+window.__jhl.push(h);h.place();return 'highlighted: '+label(e)})()
+"""
+
 KEY_JS = r"""
 return (()=>{const k=__K__;const e=document.activeElement||document.body;
 const codes={Enter:13,Escape:27,Tab:9,ArrowDown:40,ArrowUp:38,ArrowLeft:37,ArrowRight:39,Backspace:8,Space:32};
@@ -288,6 +320,12 @@ def cmd_shot():
     print(f"/tmp/jarvis-chrome.png (window at {b}, in points; image is 2x pixels on Retina)")
 
 
+def cmd_highlight(k, caption="", step=None):
+    js = (HIGHLIGHT_JS.replace("__K__", json.dumps(k)).replace("__CAP__", json.dumps(caption))
+          .replace("__STEP__", json.dumps(step or "")))
+    print(page_js(js))
+
+
 def cmd_enable_js():
     activate_chrome()
     r = subprocess.run(["osascript", "-e", '''tell application "System Events" to tell process "Google Chrome"
@@ -323,6 +361,13 @@ def main():
         print(page_js("return eval(" + json.dumps(code) + ")"))
     elif c == "shot": cmd_shot()
     elif c == "enable-js": cmd_enable_js()
+    elif c == "highlight":
+        step = None
+        if "--step" in a:
+            step = a[a.index("--step") + 1]
+            rest = [x for x in rest if x != step]
+        if rest and rest[0] == "clear": cmd_highlight("clear")
+        else: cmd_highlight(rest[0], " ".join(rest[1:]), step)
     else:
         print(__doc__); sys.exit(1)
 

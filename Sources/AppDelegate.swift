@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let listener = Listener()
     let brain = Brain()
     let voice = Voice()
+    let hud = HUD()
 
     var panel: JarvisPanel!
     var statusItem: NSStatusItem!
@@ -85,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Log.write("launched")
         if CommandLine.arguments.contains("--demo") { runDemo(); return }
+        hud.start()
+        hud.onAsk = { [weak self] q in self?.submit("[Asked on the teaching display] " + q, spoken: false) }
         listener.start()
         startWatchdog()
         brain.warm()            // session up and prompt cached before the first request
@@ -173,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refresh() {
         listenWork?.cancel()
         model.busy = brain.isBusy
+        if hud.isOpen { hud.setBusy(brain.isBusy) }
 
         if voice.isSpeaking {
             setAudio(.jarvis)
@@ -295,8 +299,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         Log.write(whileBusy ? "you (while working): \(text)" : "you: \(text)")
         if !openMic && !voice.isSpeaking { voice.stop(notify: false) }
-        // Context only for fresh requests; mid-task remarks are about the ongoing task.
-        brain.send(text, context: whileBusy ? nil : context, whileBusy: whileBusy)
+        // Screen context only for fresh requests; mid-task remarks are about the ongoing task.
+        var ctx = whileBusy ? ScreenContext() : context
+        if let h = hud.summary { ctx.notes = [h] }
+        brain.send(text, context: ctx, whileBusy: whileBusy)
         panel.releaseFocus()     // so JARVIS's keystrokes go to your app, not the bubble
         refresh()
     }

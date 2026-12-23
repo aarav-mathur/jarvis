@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+"""hud — drive JARVIS's holographic teaching display.
+
+  hud new "Title" ["subtitle"]      open the display with a fresh lesson
+  hud add  < cards.json             add one card (JSON object) or several (JSON array); same id = replace
+  hud focus ID                      scroll to and highlight a card
+  hud remove ID                     delete a card
+  hud done                          mark the lesson as finished building (stops the "working" spinner)
+  hud state                         what's open, the cards, which card the user is viewing, quiz results
+  hud list                          saved lessons
+  hud open LESSON_ID                reopen a saved lesson
+  hud close                         close the display
+
+CARD TYPES (every card: "type", optional "id", optional "title"; text fields support **bold**, *accent*,
+`code`, lists, ### headings, ```code fences```, and math with $inline$ / $$display$$):
+  {"type":"text","title":"…","md":"…"}
+  {"type":"callout","tone":"tip|key|warn","title":"…","md":"…"}
+  {"type":"steps","title":"…","steps":[{"title":"…","md":"…"}, …]}
+  {"type":"diagram","title":"…","svg":"<svg viewBox=…>…</svg>","caption":"…"}   (or "mermaid":"graph TD; A-->B")
+  {"type":"code","title":"…","lang":"python","code":"…","md":"optional explanation"}
+  {"type":"math","title":"…","tex":"E = mc^2","md":"…"}
+  {"type":"quiz","title":"…","question":"…","options":["…","…","…"],"answer":1,"explain":"…"}
+  {"type":"flashcards","title":"…","cards":[{"front":"…","back":"…"}, …]}
+  {"type":"interactive","title":"…","md":"how to use it","html":"<div>…</div><script>…</script>","height":380}
+  {"type":"qa","question":"the user's question","md":"the answer"}
+  {"type":"image","url":"https://…","caption":"…"}     {"type":"video","youtube":"VIDEO_ID","caption":"…"}
+"""
+import json
+import os
+import re
+import sys
+import time
+import uuid
+
+HOME = os.path.expanduser("~/.jarvis")
+INBOX = f"{HOME}/hud/inbox"
+STATE = f"{HOME}/hud/state.json"
+LESSONS = f"{HOME}/lessons"
+TYPES = {"text", "callout", "steps", "diagram", "code", "math", "quiz", "flashcards", "interactive", "qa", "image", "video"}
+REQUIRED = {"text": ["md"], "callout": ["md"], "steps": ["steps"], "code": ["code"], "math": ["tex"],
+            "quiz": ["question", "options", "answer"], "flashcards": ["cards"], "interactive": ["html"],
+            "qa": ["question", "md"], "image": ["url"], "video": ["youtube"]}
+
+
+def post(cmd):
+    os.makedirs(INBOX, exist_ok=True)
+    name = f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
+    tmp = f"{INBOX}/.{name}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(cmd, f)
+    os.rename(tmp, f"{INBOX}/{name}.json")  # atomic: the app never sees half a file
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40] or "card"
+
+
+def state():
+    try:
+        return json.load(open(STATE))
+    except Exception:
+        return {}
+
+
+ALIASES = {"md": ["body", "content", "text", "markdown", "description"], "explain": ["explanation"],
+           "question": ["q", "prompt"], "options": ["choices", "answers"], "answer": ["correct", "correctIndex"],
+           "tex": ["latex", "formula"], "html": ["code"]}
+
+
+def check(card, used):
+    t = card.get("type")
+    for key, alts in ALIASES.items():          # accept common field-name variants
+        if key == "html" and t != "interactive":
+            continue
+        if key not in card:
+            for alt in alts:
+                if alt in card and not (alt == "text" and t == "qa"):
+                    card[key] = card.pop(alt)
+                    break
+    if t not in TYPES:
+        sys.exit(f"ERROR: card type {t!r} — must be one of {sorted(TYPES)}")
+    missing = [k for k in REQUIRED.get(t, []) if k not in card]
+    if t == "diagram" and not (card.get("svg") or card.get("mermaid")):
+        missing.append("svg or mermaid")
+    if missing:
+        sys.exit(f"ERROR: {t} card missing {missing}")
+    if t == "quiz" and not (isinstance(card["answer"], int) and 0 <= card["answer"] < len(card["options"])):
+        sys.exit("ERROR: quiz 'answer' must be the 0-based index of the correct option")
+    if "id" not in card:
+        base = slug(card.get("title") or card.get("question") or t)
+        cid, n = base, 2
+        while cid in used:
+            cid, n = f"{base}-{n}", n + 1
+        card["id"] = cid
+    used.add(card["id"])
+    return card
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__); return
+    c = a[0]
+    if c == "new":
+        title = a[1] if len(a) > 1 else "Lesson"
+        lid = f"{slug(title)}-{time.strftime('%Y%m%d-%H%M')}"
+        post({"cmd": "new", "id": lid, "title": title, "subtitle": a[2] if len(a) > 2 else ""})
+        print(f"lesson {lid} open")
+    elif c == "add":
+        raw = sys.stdin.read() if len(a) == 1 else " ".join(a[1:])
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as e:
+            sys.exit(f"ERROR: invalid JSON ({e}). Tip: pass cards on stdin with a quoted heredoc: hud add <<'EOF' … EOF")
+        cards = data if isinstance(data, list) else [data]
+        used = {x["id"] for x in state().get("cards", [])}
+        cards = [check(dict(x), used) for x in cards]
+        post({"cmd": "add", "cards": cards})
+        print("added: " + ", ".join(x["id"] for x in cards))
+    elif c in ("focus", "remove", "open"):
+        post({"cmd": c, "id": a[1]})
+        print(f"{c} {a[1]}")
+    elif c in ("close", "done"):
+        post({"cmd": c})
+        print(c)
+    elif c == "state":
+        time.sleep(0.2)
+        print(json.dumps(state(), indent=1))
+    elif c == "list":
+        for f in sorted(os.listdir(LESSONS)) if os.path.isdir(LESSONS) else []:
+            if f.endswith(".json"):
+                try:
+                    print(f[:-5], "—", json.load(open(f"{LESSONS}/{f}")).get("title", ""))
+                except Exception:
+                    pass
+    else:
+        print(__doc__); sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
