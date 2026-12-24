@@ -139,9 +139,9 @@ final class CardPanel: NSPanel {
         model.shown = false
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
-        // Beside what you're looking at; top right if the window fills the screen.
+        // Top right, unless JARVIS is pointing at something: then beside that.
         let taken = [occupied()].compactMap { $0 }
-        let spot = (Stage.focus ?? Stage.frontWindow()).flatMap { Stage.beside($0, size: size, avoid: taken, gap: 2) }
+        let spot = Stage.focus.flatMap { Stage.beside($0, size: size, avoid: taken, gap: 2) }
             ?? CGRect(x: Stage.bounds.maxX - size.width, y: Stage.bounds.minY, width: size.width, height: size.height)
         setFrame(Stage.cocoa(spot), display: true)
         orderFrontRegardless()

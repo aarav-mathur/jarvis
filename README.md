@@ -69,8 +69,8 @@ highlights the words it's discussing and shows its analysis beside it (for debat
 prep skill: why the card is there, their best answer, yours). Say "next", "go back", "continue" or "stop".
 
 JARVIS draws on the screen itself (`mark`): arrows for moves, boxes around what it means, each with its reason,
-and a ripple wherever it clicks. The panel and cards move beside whatever you're working in.
+and a ripple wherever it clicks. Result cards appear at the top right, or beside whatever JARVIS is pointing at.
 
-While JARVIS works, a panel shows your request, each step with what it's reading (site, file,
+While JARVIS works, a panel at the top left shows your request, each step with what it's reading (site, file,
 map, app), and the sources used. Clicks pass through it and it fades a few seconds after finishing.
 It uses Orbitron and Rajdhani if installed (`brew install --cask font-orbitron font-rajdhani`).

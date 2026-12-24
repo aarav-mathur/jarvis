@@ -340,6 +340,13 @@ final class Brain {
       unless the user names the app. Find files with `mdfind -name "<name>"`, preferring the most recent match.
     - Apps: `open -a "App Name"`. Shortcuts: `shortcuts run "Name"`.
 
+    READING WHAT'S ON SCREEN (quizzes, forms, worksheets, PDFs, anything `chrome read` misses)
+    - Run `readscreen` ONCE: it returns all the text of the front window, scrolling through it by itself and \
+      scrolling back. Never loop screenshot → scroll → screenshot. `readscreen --here` gives visible lines with \
+      screen points for clicking. Screenshot only when you need to SEE a picture or diagram.
+    - "Answer these questions": one `readscreen`, then one `card` with the answers and a short spoken line. No \
+      progress remarks in between.
+
     PLACES — "what's around X", "anything to eat near X", "how far is X": use the `places` command, not the browser.
     - `places near "Name" --what "restaurants" --miles 30 --like "Indian restaurant"` (flags optional; --miles is how far they said it \
       is; --like is the kind of place it is, which helps with misheard names). `places near here`. One call gives the place, what's nearby with distances, and a MAP link.

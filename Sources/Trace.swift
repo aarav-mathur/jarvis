@@ -293,7 +293,7 @@ struct TraceView: View {
 
 // MARK: - Window
 
-/// Sits beside whatever you're working in, and shrinks out of the way when there's no room. Clicks pass through.
+/// Top left of the screen. Clicks pass straight through it.
 final class TracePanel: NSPanel {
     private let model = TraceModel()
     private var expiry: Timer?
@@ -314,25 +314,14 @@ final class TracePanel: NSPanel {
         contentView = NSHostingView(rootView: TraceView(model: model).frame(maxHeight: .infinity, alignment: .top))
     }
 
-    /// Beside the thing being pointed at, else beside the front window; compact if neither leaves room.
+    /// Always the top left. It shrinks if JARVIS is pointing at something underneath it.
     func reposition() {
-        let anchor = Stage.focus.map { f in Stage.note.map { f.union($0) } ?? f } ?? Stage.frontWindow()
-        let width = TraceView.width + 28
-        var compact = false
-        var spot: CGRect?
-        if let anchor {
-            spot = Stage.beside(anchor, size: CGSize(width: width, height: 600), gap: 2)
-            if spot == nil {
-                compact = true
-                let small = CGSize(width: width, height: 260)
-                spot = Stage.beside(anchor, size: small, gap: 2) ?? Stage.corner(size: small, avoid: [Stage.focus ?? anchor])
-            }
-        }
-        // A window filling the screen with nothing marked in it: stay small in a bottom corner.
-        let target = spot ?? CGRect(x: Stage.bounds.minX, y: Stage.bounds.minY, width: width, height: 600)
+        let b = Stage.bounds
+        let target = CGRect(x: b.minX, y: b.minY, width: TraceView.width + 28, height: 600)
+        let compact = [Stage.focus, Stage.note].compactMap { $0 }.contains { $0.intersects(target) }
         if model.compact != compact { withAnimation { model.compact = compact } }
         let frame = Stage.cocoa(target)
-        if frame != self.frame { setFrame(frame, display: true, animate: isVisible && model.shown) }
+        if frame != self.frame { setFrame(frame, display: true) }
     }
     var occupied: CGRect? {
         guard isVisible, model.shown else { return nil }
