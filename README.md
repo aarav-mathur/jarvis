@@ -61,3 +61,9 @@ Tip: create a self-signed code-signing certificate named `JARVIS Local Signing` 
 
 - JARVIS runs Claude Code with full permissions (`bypassPermissions`), except recursive force-delete; deletions go to the Trash. It's instructed not to send messages, post, buy or delete anything unless explicitly asked.
 - History is written to `~/.jarvis/history.log` (menu bar › Show history log).
+
+## Live display
+
+While JARVIS works, a panel at the top left shows your request, each step with what it's reading (site, file,
+map, app), the answer, and the sources used. Clicks pass through it and it fades a few seconds after finishing.
+It uses Orbitron and Rajdhani if installed (`brew install --cask font-orbitron font-rajdhani`).

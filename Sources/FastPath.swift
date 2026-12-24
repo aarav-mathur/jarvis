@@ -142,7 +142,7 @@ enum FastPath {
 
     // MARK: - Pieces
 
-    private static func normalize(_ raw: String) -> String {
+    static func normalize(_ raw: String) -> String {
         var t = raw.lowercased()
             .replacingOccurrences(of: #"[^\w\s.\-%'/]"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)

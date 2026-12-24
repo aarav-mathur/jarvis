@@ -1,7 +1,9 @@
 import Foundation
 
 enum BrainEvent {
-    case action(String)     // a tool call (logged only)
+    case action(String)     // a tool call (logged)
+    case tool(id: String, name: String, input: [String: Any])     // the same, for the on-screen trace
+    case toolResult(id: String, output: String, failed: Bool)
     case say(String)        // something JARVIS wants to say out loud (progress or final answer)
     case error(String)
     case idle               // all requested work finished
@@ -176,11 +178,24 @@ final class Brain {
                     switch block["type"] as? String {
                     case "tool_use":
                         handler?(.action(Brain.describe(block)))
+                        handler?(.tool(id: block["id"] as? String ?? UUID().uuidString, name: block["name"] as? String ?? "tool",
+                                       input: block["input"] as? [String: Any] ?? [:]))
                     case "text":
                         let spoken = Brain.speakable(block["text"] as? String ?? "")
                         if !spoken.isEmpty { spokeThisTurn = true; handler?(.say(spoken)) }
                     default: break
                     }
+                }
+            case "user":                                   // what the tools returned
+                if currentTurnIsSilent { continue }
+                guard let msg = obj["message"] as? [String: Any],
+                      let content = msg["content"] as? [[String: Any]] else { continue }
+                for block in content where block["type"] as? String == "tool_result" {
+                    let parts = block["content"] as? [[String: Any]]
+                    let output = block["content"] as? String
+                        ?? parts?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
+                    handler?(.toolResult(id: block["tool_use_id"] as? String ?? "", output: output,
+                                         failed: block["is_error"] as? Bool ?? false))
                 }
             case "result":
                 let wasSilent = currentTurnIsSilent
@@ -368,7 +383,8 @@ final class Brain {
       menus/keystrokes, volume, windows). Activate an app and `delay 0.3` before sending keystrokes.
     - Mouse: `cliclick c:x,y` (click), `dd:x,y`/`du:x,y` (drag), `m:x,y`, `t:"text"`, in screen POINTS. \
       Screenshots (`screencapture -x /tmp/jarvis-screen.png`, then Read it) are in pixels — 2x on Retina.
-    - The black bubble around the notch is you; ignore it.
+    - The black bubble around the notch is you; ignore it. So is the "J.A.R.V.I.S" panel on the left of the screen, \
+      which shows the user your steps live: give Bash calls a short plain `description`, since it's shown there.
 
     GAMES & LONG TASKS
     - For interactive tasks (e.g. playing a chess game), keep going autonomously — observe, act, verify — until \

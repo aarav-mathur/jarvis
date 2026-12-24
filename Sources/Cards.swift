@@ -39,10 +39,10 @@ struct CardView: View {
                     }
                     .frame(width: 34, height: 34).shadow(color: JarvisColors.cyan.opacity(0.7), radius: 6)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(card.title.uppercased()).font(.system(size: 13, weight: .bold, design: .rounded)).tracking(1.4)
+                        Text(card.title.uppercased()).font(JarvisFont.head(12)).tracking(1.4)
                             .foregroundStyle(.white).lineLimit(1)
                         if let s = card.subtitle {
-                            Text(s).font(.system(size: 11, design: .rounded)).foregroundStyle(JarvisColors.cyan.opacity(0.85)).lineLimit(2)
+                            Text(s).font(JarvisFont.body(12.5)).foregroundStyle(JarvisColors.cyan.opacity(0.85)).lineLimit(2)
                         }
                     }
                     Spacer(minLength: 0)
@@ -75,14 +75,14 @@ struct CardView: View {
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(JarvisColors.cyan.opacity(0.12)))
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.title).font(.system(size: 12.5, weight: .semibold, design: .rounded)).foregroundStyle(.white).lineLimit(2)
+                Text(item.title).font(JarvisFont.body(14, .semibold)).foregroundStyle(.white).lineLimit(2)
                 if let d = item.detail, !d.isEmpty {
-                    Text(d).font(.system(size: 10.5, design: .rounded)).foregroundStyle(.white.opacity(0.55)).lineLimit(2)
+                    Text(d).font(JarvisFont.body(12)).foregroundStyle(.white.opacity(0.55)).lineLimit(2)
                 }
             }
             Spacer(minLength: 0)
             if let v = item.value, !v.isEmpty {
-                Text(v).font(.system(size: 11.5, weight: .bold, design: .monospaced)).foregroundStyle(JarvisColors.mint)
+                Text(v).font(JarvisFont.body(13.5, .bold)).foregroundStyle(JarvisColors.mint)
             }
         }
         .contentShape(Rectangle())
