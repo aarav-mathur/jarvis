@@ -344,8 +344,12 @@ final class Brain {
     - Run `readscreen` ONCE: it returns all the text of the front window, scrolling through it by itself and \
       scrolling back. Never loop screenshot → scroll → screenshot. `readscreen --here` gives visible lines with \
       screen points for clicking. Screenshot only when you need to SEE a picture or diagram.
-    - "Answer these questions": one `readscreen`, then one `card` with the answers and a short spoken line. No \
-      progress remarks in between.
+    - "Help me answer these" / quizzes / worksheets: one `readscreen`, then one `tour` over the questions in order \
+      (no `file`, no `card`, no progress remarks). Per question: `find` = the question's words exactly as on \
+      screen, `focus` = the correct option's text exactly as on screen (omit if it's a written answer), \
+      `section` "Question 2 of 5", `title` = the answer, `why` = why it's right, `why_not` = what's wrong with \
+      the others (both a few words), `say` = one or two sentences explaining it, `app` the app showing it. Then \
+      reply only "…". Don't select or submit anything unless asked.
 
     PLACES — "what's around X", "anything to eat near X", "how far is X": use the `places` command, not the browser.
     - `places near "Name" --what "restaurants" --miles 30 --like "Indian restaurant"` (flags optional; --miles is how far they said it \

@@ -95,8 +95,6 @@ final class CardPanel: NSPanel {
     private var host: NSView!
     private var expiry: Timer?
     private var poll: Timer?
-    /// Space already taken (the live trace).
-    var occupied: () -> CGRect? = { nil }
     private let inbox = NSHomeDirectory() + "/.jarvis/cards"
 
     init() {
@@ -139,10 +137,8 @@ final class CardPanel: NSPanel {
         model.shown = false
         host.layoutSubtreeIfNeeded()
         let size = host.fittingSize
-        // Top right, unless JARVIS is pointing at something: then beside that.
-        let taken = [occupied()].compactMap { $0 }
-        let spot = Stage.focus.flatMap { Stage.beside($0, size: size, avoid: taken, gap: 2) }
-            ?? CGRect(x: Stage.bounds.maxX - size.width, y: Stage.bounds.minY, width: size.width, height: size.height)
+        // Always top right.
+        let spot = CGRect(x: Stage.bounds.maxX - size.width, y: Stage.bounds.minY, width: size.width, height: size.height)
         setFrame(Stage.cocoa(spot), display: true)
         orderFrontRegardless()
         DispatchQueue.main.async { withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { self.model.shown = true } }

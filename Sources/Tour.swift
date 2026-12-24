@@ -17,6 +17,8 @@ struct TourPlan: Decodable {
         var focus: String?          // words in the passage that the point hinges on
         var they_say: String?       // the opponent's best response
         var answer: String?
+        var why: String?            // questions: why this answer is right
+        var why_not: String?        //            and the others aren't
     }
     var doc: String?                // paragraphs of the file, written by the tool
     var title: String
@@ -34,6 +36,8 @@ struct TourMore: Decodable { var add: [TourPlan.Stop] }
 final class ScreenReader {
     struct Line { let text: [Character]; let rect: CGRect }      // screen coords from the top left
     let pid: pid_t
+    var hasSidebar = false       // CardMirror lists headings down the side; web pages don't
+    var headroom: CGFloat = 130  // where a passage is brought to, below the window's top
     private(set) var window = CGRect.zero
     private var windowID: CGWindowID = 0
     private let shot = NSTemporaryDirectory() + "jarvis-tour-\(UUID().uuidString).png"
@@ -82,16 +86,16 @@ final class ScreenReader {
     }
 
     /// The lines holding this passage, allowing for wrapping and the odd misread letter.
-    static func find(_ phrase: String, in lines: [Line], window: CGRect) -> CGRect? {
+    static func find(_ phrase: String, in lines: [Line], window: CGRect, sidebar: Bool) -> CGRect? {
         let needle = Array(normalize(phrase).prefix(70))
         guard needle.count >= 6 else { return nil }
         let want = trigrams(needle)
         // An outline down the side repeats headings, cut short: only the page itself counts.
-        let body = lines.filter { $0.rect.midX > window.minX + window.width * 0.2 }
+        let body = sidebar ? lines.filter { $0.rect.midX > window.minX + window.width * 0.2 } : lines
         var best: (score: Double, rect: CGRect)?
         for (i, first) in body.enumerated() {
             var block = first.text, rect = first.rect, j = i + 1
-            while block.count < needle.count + 12, j < body.count, body[j].rect.minY - rect.maxY < first.rect.height * 1.4 {
+            while block.count < needle.count - 2, j < body.count, body[j].rect.minY - rect.maxY < first.rect.height * 1.4 {
                 block += body[j].text; rect = rect.union(body[j].rect); j += 1
             }
             // The passage must start on this line, not further down the block.
@@ -101,6 +105,17 @@ final class ScreenReader {
             if score > 0.72 && starts && score > (best?.score ?? 0) + 0.02 { best = (score, rect) }
         }
         return best?.rect
+    }
+
+    /// The chosen answer: the first line under the question that says it.
+    static func option(_ answer: String, under question: CGRect, in lines: [Line]) -> CGRect? {
+        let key = normalize(answer)
+        guard !key.isEmpty else { return nil }
+        let below = lines.filter { $0.rect.minY > question.maxY - 4 && $0.rect.minY < question.maxY + 520 }
+        // Its own line first (allowing for a radio button or letter read in front), then inside a longer one.
+        let hit = below.first { $0.text.count <= key.count + 3 && String($0.text).hasSuffix(String(key)) }
+            ?? (key.count >= 6 ? below.first { String($0.text).contains(String(key.prefix(40))) } : nil)
+        return hit?.rect
     }
 
     /// Scroll the window; positive moves further down the document.
@@ -128,12 +143,12 @@ final class ScreenReader {
             var previous: [Character] = []
             for _ in 0..<screens {
                 if cancelled() { return nil }
-                if var rect = ScreenReader.find(phrase, in: lines, window: window) {
-                    let gap = rect.minY - (window.minY + 130)
+                if var rect = ScreenReader.find(phrase, in: lines, window: window, sidebar: hasSidebar) {
+                    let gap = rect.minY - (window.minY + headroom)
                     if abs(gap) > 60 {
                         scroll(gap)
                         lines = read()
-                        rect = ScreenReader.find(phrase, in: lines, window: window) ?? rect.offsetBy(dx: 0, dy: -gap)
+                        rect = ScreenReader.find(phrase, in: lines, window: window, sidebar: hasSidebar) ?? rect.offsetBy(dx: 0, dy: -gap)
                     }
                     return (rect, lines)
                 }
@@ -422,6 +437,8 @@ struct TourView: View {
                     }
                 }
             }
+            if let w = stop.why { note("Why it's right", w, JarvisColors.mint) }
+            if let w = stop.why_not { note("Why not the others", w, .orange) }
             if let role = stop.role { note("Why it's in the case", role, JarvisColors.blue) }
             if let t = stop.they_say { note("They'll say", t, .orange) }
             if let a = stop.answer { note("Your answer", a, JarvisColors.mint) }
@@ -503,6 +520,8 @@ final class TourGuide {
         onStart()
         reader = ScreenReader(pid: target.processIdentifier)
         doc = DocMap(path: plan.doc)
+        reader?.hasSidebar = target.localizedName?.lowercased() == "cardmirror"
+        reader?.headroom = doc == nil ? 230 : 130       // clear of a browser's toolbars
         log("tour: \(plan.stops.count) stops in \(target.localizedName ?? "?")")
         model.panel = Stage.corner(size: CGSize(width: TourView.width, height: 640), avoid: [])
         show(0)
@@ -541,9 +560,10 @@ final class TourGuide {
             if let doc, let c = doc.card(stop.find, after: i == 0 ? 0 : after) {
                 card = c
                 framing = reader.jump(to: c.range, heading: c.heading, focus: stop.focus, doc: doc, cancelled: cancelled)?.0 ?? Framing()
-            } else {
-                // No file to go by: frame the heading alone rather than guess how far it runs.
-                framing.heading = reader.reveal(stop.find, cancelled: cancelled)?.rect
+            } else if let found = reader.reveal(stop.find, cancelled: cancelled) {
+                // No file to go by (a quiz, a web page): the passage itself, and the answer under it.
+                framing.heading = found.rect
+                if let a = stop.focus, let r = ScreenReader.option(a, under: found.rect, in: found.lines) { framing.focus = [r] }
             }
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
@@ -575,7 +595,10 @@ final class TourGuide {
             let lines = reader.read()
             var framing = Framing()
             if let doc, let card { framing = reader.framing(lines, doc: doc, card: card.range, heading: card.heading, focus: stop.focus) }
-            else { framing.heading = ScreenReader.find(stop.find, in: lines, window: reader.window) }
+            else if let q = ScreenReader.find(stop.find, in: lines, window: reader.window, sidebar: reader.hasSidebar) {
+                framing.heading = q
+                if let a = stop.focus, let r = ScreenReader.option(a, under: q, in: lines) { framing.focus = [r] }
+            }
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
                 self.looking = false
@@ -596,7 +619,11 @@ final class TourGuide {
             c.minX - win.minX >= size.width - 4 ? CGRect(x: max(Stage.bounds.minX, c.minX - size.width - 12),
                                                         y: max(win.minY + 110, Stage.bounds.minY), width: size.width, height: size.height) : nil
         }
-        let spot = gutter ?? card.flatMap { c in
+        // Question answers go top right, as long as that hides nothing being pointed at.
+        let right = CGRect(x: Stage.bounds.maxX - size.width - 6, y: Stage.bounds.minY + 14, width: size.width, height: 420)
+        let answers = doc == nil && !([f.heading].compactMap { $0 } + f.focus).contains { $0.intersects(right) }
+            ? CGRect(origin: right.origin, size: size) : nil
+        let spot = answers ?? gutter ?? card.flatMap { c in
             Stage.beside(CGRect(x: c.minX, y: Stage.bounds.minY + 20, width: c.width, height: Stage.bounds.height - 40),
                          size: size, gap: 34)
         } ?? CGRect(x: Stage.bounds.maxX - size.width - 6, y: Stage.bounds.minY + 14, width: size.width, height: size.height)

@@ -21,6 +21,9 @@
   EOF
   tour stop
 
+QUESTIONS (no "file"): each stop is {"find": "the question as on screen", "focus": "the right option as on screen",
+  "section": "Question 1 of 4", "title": "the answer", "why": "…", "why_not": "…", "say": "…"}
+
 `file` (.docx, .md or .txt) is how each passage is located and its exact start and end known: always give it.
 JARVIS.app jumps to each passage, frames its heading, highlights `focus`, shows the notes beside it, speaks
 `say`, then moves on. `focus`, `they_say` and `answer` are optional for non-debate documents.

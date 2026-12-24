@@ -122,7 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         listener.start()
         startWatchdog()
         location.start()
-        cards.occupied = { [weak self] in self?.trace.occupied }
         cards.start()
         overlay.onFocus = { [weak self] in
             guard let self, self.trace.isVisible else { return }

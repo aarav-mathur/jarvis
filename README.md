@@ -74,3 +74,6 @@ and a ripple wherever it clicks. Result cards appear at the top right, or beside
 While JARVIS works, a panel at the top left shows your request, each step with what it's reading (site, file,
 map, app), and the sources used. Clicks pass through it and it fades a few seconds after finishing.
 It uses Orbitron and Rajdhani if installed (`brew install --cask font-orbitron font-rajdhani`).
+
+"Help me answer these questions" reads the whole page once, then goes through the questions one at a time:
+the question framed, the right answer highlighted, and why. It doesn't select or submit anything.
