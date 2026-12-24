@@ -64,9 +64,12 @@ Tip: create a self-signed code-signing certificate named `JARVIS Local Signing` 
 
 ## Live display
 
+"Break down this case" walks through the document card by card (`tour`): it scrolls to each card, frames it,
+shows the idea and its job in the case beside it, and talks. Say "next", "go back", "continue" or "stop".
+
 JARVIS draws on the screen itself (`mark`): arrows for moves, boxes around what it means, each with its reason,
 and a ripple wherever it clicks. The panel and cards move beside whatever you're working in.
 
 While JARVIS works, a panel shows your request, each step with what it's reading (site, file,
-map, app), the answer, and the sources used. Clicks pass through it and it fades a few seconds after finishing.
+map, app), and the sources used. Clicks pass through it and it fades a few seconds after finishing.
 It uses Orbitron and Rajdhani if installed (`brew install --cask font-orbitron font-rajdhani`).

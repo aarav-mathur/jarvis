@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let cards = CardPanel()
     let trace = TracePanel()
     let overlay = Overlay()
+    let tour = TourGuide()
+    /// A walkthrough started in this turn does the talking; drop anything Claude adds after it.
+    private var tourSpeaking = false
 
     var panel: JarvisPanel!
     var statusItem: NSStatusItem!
@@ -98,7 +101,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = CommandLine.arguments.firstIndex(of: "--ask"), CommandLine.arguments.count > i + 1 {
             let question = CommandLine.arguments[i + 1]
             speakReplies = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.submit(question) }
+            model.muted = true           // a test run: don't let the room talk to it
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                let ctx = ContextCapture.capture()
+                if !ctx.appName.isEmpty { self?.context = ctx }
+                self?.submit(question)
+            }
         }
         if CommandLine.arguments.contains("--echotest") { runEchoTest(); return }
         hud.start()
@@ -113,11 +121,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.trace.reposition()
         }
         overlay.start()
+        tour.say = { [weak self] line in
+            guard let self, self.speakReplies else { return false }
+            self.voice.enqueue(Brain.speakable(line))
+            return true
+        }
+        tour.log = { Log.write($0) }
+        tour.onStart = { [weak self] in
+            guard let self else { return }
+            self.tourSpeaking = self.brain.isBusy
+            self.trace.dismiss()
+            self.overlay.clear()
+        }
+        tour.start()
         FastPath.report = { [weak self] say, note, original in
             guard let self else { return }
             guard let say else { self.askBrain(original); return }
             self.trace.finishStep("instant", output: "", failed: false)
-            self.trace.say(say)
             self.trace.finish(after: 9)
             Log.write("jarvis: \(say)")
             self.brain.addNote(note)
@@ -322,6 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func bargeIn(_ after: String) {
         // You spoke over JARVIS: stop talking and listen.
         voice.stop(notify: false)
+        tour.pause()
         awaitingCommand = true
         listener.beginCommand(prefix: after)
         refresh()
@@ -344,6 +365,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastActivity = Date()
         awaitingCommand = false
         model.input = ""
+
+        // Walking through a document: these need no AI, and anything else puts it on hold.
+        if tour.active {
+            let said = FastPath.normalize(text)
+            let moves: [String: () -> Void] = [
+                "continue": tour.resume, "keep going": tour.resume, "go on": tour.resume, "resume": tour.resume,
+                "next": tour.next, "next card": tour.next, "skip": tour.next, "skip this": tour.next,
+                "go back": tour.back, "back": tour.back, "previous": tour.back, "previous card": tour.back]
+            if let move = moves[said] {
+                Log.write("you: \(text)  ⚡ walkthrough")
+                voice.stop(notify: false)
+                move()
+                refresh()
+                return
+            }
+            tour.pause()
+        }
 
         // Instant path: simple commands run immediately, no AI round-trip.
         if !whileBusy, let fast = FastPath.match(text) {
@@ -379,7 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !voice.isSpeaking { voice.stop(notify: false) }
         // Screen context only for fresh requests; mid-task remarks are about the ongoing task.
         var ctx = whileBusy ? ScreenContext() : context
-        if let h = hud.summary { ctx.notes = [h] }
+        ctx.notes = [hud.summary, tour.summary].compactMap { $0 }
         brain.send(text, context: ctx, whileBusy: whileBusy)
         // A places lookup that couldn't answer comes back here; its trace is already up.
         if whileBusy { trace.amend(text) } else { trace.begin(text, context: context.summary) }
@@ -391,9 +429,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleControl(_ c: Listener.Control) {
         switch c {
         case .quiet:
+            tour.pause()
             heldReplies = []
             if voice.isSpeaking { voice.stop() } else { refresh() }
         case .stop:
+            if tour.active { tour.end(); voice.stop(notify: false) }
             heldReplies = []
             if brain.isBusy {
                 brain.interrupt()
@@ -413,15 +453,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .action(let a):
             Log.write("  · \(a)")
         case .tool(let id, let name, let input):
-            if let step = TraceStep.from(id: id, name: name, input: input) {
+            if !tour.active, let step = TraceStep.from(id: id, name: name, input: input) {
                 trace.add(step, sources: ["MAPS", "SKILL"].contains(step.kind) ? [step.source] : [])
             }
         case .toolResult(let id, let output, let failed):
-            trace.finishStep(id, output: output, failed: failed)
+            if !tour.active { trace.finishStep(id, output: output, failed: failed) }
         case .say(let t):
             Log.write("jarvis: \(t)")
             lastActivity = Date()
-            trace.say(t)
+            if tourSpeaking { return }
             // Don't talk over you (it would also cut off what you're saying).
             if awaitingCommand || listener.midSentence { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
         case .error(let err):
@@ -429,6 +469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             trace.finish("FAULT")
             if speakReplies { voice.enqueue("My apologies, Areb — that didn't work.") }
         case .idle:
+            tourSpeaking = false
             trace.finish()
             refresh()
         }
@@ -438,7 +479,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refresh()
     }
 
-    private func voiceFinished() { refresh() }
+    private func voiceFinished() {
+        tour.voiceFinished()
+        refresh()
+    }
 
     // MARK: - Permissions
 

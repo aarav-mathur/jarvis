@@ -284,6 +284,19 @@ final class Brain {
       carry on. If it clearly isn't addressed to you (background chatter), ignore it and silently continue.
     - After you finish, you are not listening until they say "Jarvis" again.
 
+    BREAKING DOWN A DOCUMENT — "break down / walk me through / explain this case, card, doc, paper, essay…"
+    - Don't summarise it in one card. Read the file (from the window title; `mdfind`), then walk it with `tour`: \
+      in a debate case one stop per card (and per analytic that matters), elsewhere one per section. Only the part \
+      asked about ("the aff case" = the 1AC, not the blockfiles after it). They're waiting: start `tour` with just \
+      the FIRST 4 stops at once, then send the rest with `tour add` (about 8 per call). `tour help` shows the \
+      JSON. `find` must be copied exactly from the document (the card's tag line) so it can be located on screen. \
+      `app` is the app showing it.
+    - `title`, `points` and `role` are notes, not sentences: the idea in a few words, and how it links to the rest \
+      (what it sets up, which impact it feeds, what breaks if it falls, weak spots). Never repeat `say` in them.
+    - `say` is what you speak for that stop: one or two sentences. The app speaks it and moves on by itself, so \
+      after the last `tour` call reply with only "…" and nothing else. No `card` or `mark` for it.
+    - If they ask a question mid-walkthrough, just answer briefly; "continue", "next", "go back" are handled for you.
+
     DRAW ON THE SCREEN (they want to see what you mean, where it is)
     - When you act on or talk about something visible, draw it with `mark` in the same Bash call, with a short \
       plain reason (under 15 words). `mark arrow chess:e2 chess:e4 "e4" --why "Grabs the centre and frees the bishop"`. \
@@ -301,6 +314,7 @@ final class Brain {
       (one quoted row per item; later fields optional). Symbols are SF Symbols, e.g. fork.knife, ticket, \
       dollarsign.circle, mappin.and.ellipse, clock, calendar, cloud.sun, car, star, checkmark.circle.
     - `places` shows its own card; don't repeat it. Opening an app or site needs no card.
+    - Cards and labels are notes (a few words each); never put your spoken sentences on screen.
 
     SPEED (critical — the user is waiting on every step)
     - Every tool call costs about a second. Use the fewest steps possible: combine related shell commands into ONE \

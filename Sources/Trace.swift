@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The live "what I'm doing" display: your request → each step, with what it's reading → the answer.
+/// The live "what I'm doing" display: your request → each step, with what it's reading.
 /// Drawn from the tool calls Claude actually makes, not from anything it says about them.
 
 // MARK: - Fonts
@@ -137,7 +137,6 @@ final class TraceModel: ObservableObject {
     @Published var context = ""
     @Published var steps: [TraceStep] = []
     @Published var sources: [String] = []
-    @Published var answer = ""
     @Published var working = false
     @Published var compact = false        // little room: header, current step, result
 }
@@ -225,15 +224,6 @@ struct TraceView: View {
             ForEach(model.steps.suffix(visibleSteps)) { step in
                 Arrow(live: step.state == .running)
                 box(step)
-            }
-            if !model.answer.isEmpty {
-                Arrow(live: false)
-                Boxed(accent: JarvisColors.cyan, lit: true) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        label(model.working ? "UPDATE" : "RESULT", JarvisColors.cyan)
-                        Text(model.answer).font(JarvisFont.body(13.5)).foregroundStyle(.white).lineLimit(model.compact ? 2 : 5)
-                    }
-                }
             }
             if !model.sources.isEmpty && !model.compact { sourceChips.padding(.top, 8) }
         }
@@ -371,7 +361,6 @@ final class TracePanel: NSPanel {
             model.context = context
             model.steps = []
             model.sources = []
-            model.answer = ""
             model.working = true
             model.status = "PROCESSING"
         }
@@ -415,8 +404,6 @@ final class TracePanel: NSPanel {
         let fresh = new.filter { !model.sources.contains($0) }
         if !fresh.isEmpty { change { model.sources += fresh } }
     }
-
-    func say(_ text: String) { change { model.answer = text } }
 
     func finish(_ status: String = "COMPLETE", after seconds: TimeInterval = 14) {
         guard model.shown || isVisible else { return }

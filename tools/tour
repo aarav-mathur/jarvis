@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+"""tour — walk the user through the document in front of them, passage by passage.
+
+  tour <<'EOF'
+  {"title": "Short name", "thesis": "the whole argument in under 12 words", "app": "cardmirror",
+   "stops": [
+     {"find": "first 6-10 words of the passage's tag/heading, copied exactly",
+      "section": "Advantage 1",
+      "title": "3-6 word name for this card",
+      "points": ["2-6 words", "2-6 words"],
+      "role": "what it does for the case, under 14 words",
+      "say": "One or two spoken sentences."}
+   ]}
+  EOF
+  tour add <<'EOF'            more stops for the walkthrough already running
+  [ {stop}, {stop} ]
+  EOF
+  tour stop
+
+JARVIS.app scrolls to each passage, frames it, shows title/points/role beside it, speaks `say`, then moves on.
+"""
+import json
+import os
+import sys
+import time
+
+
+def send(data, kind="plan"):
+    box = os.path.expanduser("~/.jarvis/tours")
+    os.makedirs(box, exist_ok=True)
+    path = os.path.join(box, "%s%d.json" % ("add" if kind == "add" else "", time.time() * 1000))
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.rename(path + ".tmp", path)
+
+
+def check(stops):
+    for s in stops:
+        assert s["find"] and s["title"] and s["say"]
+
+
+def main():
+    if sys.argv[1:] == ["add"]:
+        try:
+            stops = json.load(sys.stdin)
+            assert stops
+            check(stops)
+        except Exception as e:
+            sys.exit(f"ERROR: bad stops ({e!r}); see: tour help")
+        send({"add": stops}, "add")
+        print(f"added {len(stops)} stops")
+        return
+    if len(sys.argv) > 1:
+        if sys.argv[1] == "stop":
+            send({})
+            print("stopped")
+        else:
+            print(__doc__)
+        return
+    try:
+        plan = json.load(sys.stdin)
+        assert plan["title"] and plan["stops"]
+        check(plan["stops"])
+    except Exception as e:
+        sys.exit(f"ERROR: bad plan ({e!r}); see: tour help")
+    send(plan)
+    print(f"walkthrough started ({len(plan['stops'])} stops). JARVIS.app now narrates it: reply with only …")
+
+
+if __name__ == "__main__":
+    main()
