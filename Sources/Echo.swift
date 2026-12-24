@@ -3,7 +3,13 @@ import Foundation
 /// Tells your voice apart from JARVIS's own coming back through the speakers: we know what it's saying,
 /// so words that aren't in it must be yours.
 enum Echo {
-    private static let commands: Set<String> = ["stop", "wait", "quiet", "pause", "jarvis"]
+    private static let commands: Set<String> = ["stop", "wait", "quiet", "pause", "jarvis", "hold", "hang", "question"]
+
+    /// Heard with JARVIS silent: enough to be someone talking to it, not a stray noise.
+    static func meant(_ text: String) -> Bool {
+        let w = words(text)
+        return w.count >= 2 || w.contains(where: commands.contains)
+    }
 
     /// Little words are no evidence either way: they turn up in mishearings of anything.
     private static let filler: Set<String> = ["a", "an", "and", "the", "of", "to", "in", "on", "at", "is", "it", "so", "or", "um", "uh"]

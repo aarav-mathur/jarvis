@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let tour = TourGuide()
     /// A walkthrough started in this turn does the talking; drop anything Claude adds after it.
     private var tourSpeaking = false
+    /// Something was said during a walkthrough and Claude hasn't replied: if it stays silent, it was chatter.
+    private var tourAwaitingReply = false
 
     var panel: JarvisPanel!
     var statusItem: NSStatusItem!
@@ -60,6 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         listener.onCommand = { [weak self] text in self?.heard(text) }
         listener.onPartial = { [weak self] text in
             guard let self, self.listener.openMic else { return }
+            if self.tour.running && Echo.meant(text) {
+                self.voice.stop(notify: false)
+                self.tour.pause()
+                self.awaitingCommand = true
+            }
             self.setAudio(text.isEmpty ? (self.voice.isSpeaking ? .jarvis : .none) : .user)
             if !text.isEmpty { self.panel.ensureShown() }
         }
@@ -71,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.awaitingCommand = false
             self.speakHeldReplies()
+            if self.tour.active && !self.tour.running { self.tour.resume() }
             self.refresh()
         }
         listener.onStatus = { msg in Log.write("mic: \(msg)") }
@@ -249,12 +257,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             listener.pause()
         } else if awaitingCommand {
             setAudio(.user)
-        } else if brain.isBusy {
-            // Open mic while working. The short delay keeps the tail of its own voice out.
+        } else if brain.isBusy || tour.running {
+            // Open mic while working, and between the cards of a walkthrough. The short delay keeps the tail of its own voice out.
             if !(listener.mode == .command && listener.openMic) {
                 setAudio(.none)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                    guard let self, self.brain.isBusy, !self.voice.isSpeaking, !self.awaitingCommand,
+                    guard let self, self.brain.isBusy || self.tour.running, !self.voice.isSpeaking, !self.awaitingCommand,
                           !self.model.muted, !(self.listener.mode == .command && self.listener.openMic) else { return }
                     self.listener.beginCommand(openMic: true)
                 }
@@ -311,6 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func summon(viaWakeWord: Bool) {
+        tour.pause()
         voice.stop(notify: false)
         if !brain.isBusy && Date().timeIntervalSince(lastActivity) > 1800 && lastActivity != .distantPast {
             brain.reset(); brain.warm()                                       // fresh conversation after 30 min
@@ -360,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func submit(_ text: String) {
+        tourSpeaking = false
         let whileBusy = brain.isBusy
         heldReplies = []                 // anything said before this request is stale now
         lastActivity = Date()
@@ -381,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             tour.pause()
+            tourAwaitingReply = true
         }
 
         // Instant path: simple commands run immediately, no AI round-trip.
@@ -462,6 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.write("jarvis: \(t)")
             lastActivity = Date()
             if tourSpeaking { return }
+            tourAwaitingReply = false
             // Don't talk over you (it would also cut off what you're saying).
             if awaitingCommand || listener.midSentence { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
         case .error(let err):
@@ -470,6 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if speakReplies { voice.enqueue("My apologies, Areb — that didn't work.") }
         case .idle:
             tourSpeaking = false
+            if tourAwaitingReply { tourAwaitingReply = false; tour.resume() }
             trace.finish()
             refresh()
         }

@@ -384,7 +384,7 @@ struct TourView: View {
                     HStack {
                         Text(plan.title.uppercased()).font(JarvisFont.head(11)).tracking(1.2).foregroundStyle(.white).lineLimit(1)
                         Spacer(minLength: 4)
-                        label(model.paused ? "PAUSED" : "\(model.index + 1) / \(plan.stops.count)",
+                        label(model.paused ? "PAUSED · SAY CONTINUE" : "\(model.index + 1) / \(plan.stops.count)",
                               model.paused ? .orange : JarvisColors.mint)
                     }
                     if let t = plan.thesis { Text(t).font(JarvisFont.body(12.5)).foregroundStyle(.white.opacity(0.7)).lineLimit(2) }
@@ -632,6 +632,7 @@ final class TourGuide {
     func pause() {
         guard active, !model.paused else { return }
         generation += 1
+        looking = false             // a scroll in progress is abandoned
         model.paused = true
         advance?.invalidate()
         advance = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in self?.end() }
