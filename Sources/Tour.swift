@@ -80,19 +80,14 @@ final class ScreenReader {
 
     private func findWindow() -> Bool {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let mine: [(CGWindowID, CGRect)] = list.compactMap { w in
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                  let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
-                  r.width > 300, r.height > 250, let id = w[kCGWindowNumber as String] as? CGWindowID else { return nil }
-            return (id, r)
+        for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+            if let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.width > 300, r.height > 250 {
+                window = r
+                windowID = w[kCGWindowNumber as String] as? CGWindowID ?? 0
+                return true
+            }
         }
-        // Full-screen Chrome also lists a shorter window for the page area, whose picture is still the whole
-        // window: measuring against it put every highlight ~100pt low. So: the biggest of the front app's windows,
-        // among those sharing the front one's left edge and width (not another window behind it).
-        guard let front = mine.first else { return false }
-        let same = mine.filter { abs($0.1.minX - front.1.minX) < 2 && abs($0.1.width - front.1.width) < 2 }
-        (windowID, window) = same.max { $0.1.height < $1.1.height } ?? front
-        return true
+        return false
     }
 
     /// Every line of text currently visible in the window.
@@ -105,6 +100,10 @@ final class ScreenReader {
         p.waitUntilExit()
         defer { try? FileManager.default.removeItem(atPath: shot) }
         guard let image = NSImage(contentsOfFile: shot)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
+        // Trust the picture over the reported size: full-screen Chrome reports only its page area, yet the picture
+        // includes the toolbars above it, which put every highlight ~100pt low.
+        let height = CGFloat(image.height) * window.width / CGFloat(image.width)
+        window = CGRect(x: window.minX, y: window.maxY - height, width: window.width, height: height)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false

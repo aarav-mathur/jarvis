@@ -8,16 +8,13 @@ func frontWindow() -> (id: CGWindowID, frame: CGRect, app: String)? {
     guard let app = NSWorkspace.shared.frontmostApplication,
           let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
     else { return nil }
-    let mine: [(id: CGWindowID, frame: CGRect, app: String)] = list.compactMap { w in
-        guard (w[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier, (w[kCGWindowLayer as String] as? Int) == 0,
-              let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
-              r.width > 300, r.height > 250, let id = w[kCGWindowNumber as String] as? CGWindowID else { return nil }
-        return (id, r, app.localizedName ?? "")
+    for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && (w[kCGWindowLayer as String] as? Int) == 0 {
+        if let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
+           r.width > 300, r.height > 250, let id = w[kCGWindowNumber as String] as? CGWindowID {
+            return (id, r, app.localizedName ?? "")
+        }
     }
-    // The tallest of the front window's same-width set: full-screen Chrome also lists just the page area.
-    guard let front = mine.first else { return nil }
-    return mine.filter { abs($0.frame.minX - front.frame.minX) < 2 && abs($0.frame.width - front.frame.width) < 2 }
-        .max { $0.frame.height < $1.frame.height }
+    return nil
 }
 
 guard let window = frontWindow() else { print("ERROR: no window in front"); exit(1) }
@@ -34,7 +31,9 @@ func read() -> [(text: String, x: Int, y: Int)] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     try? VNImageRequestHandler(cgImage: image).perform([request])
-    let f = window.frame
+    // Measured from the picture: in full screen it can be taller than the window says (toolbars included).
+    let height = CGFloat(image.height) * window.frame.width / CGFloat(image.width)
+    let f = CGRect(x: window.frame.minX, y: window.frame.maxY - height, width: window.frame.width, height: height)
     return (request.results ?? []).sorted {
         abs($0.boundingBox.midY - $1.boundingBox.midY) > 0.006 ? $0.boundingBox.midY > $1.boundingBox.midY
                                                               : $0.boundingBox.minX < $1.boundingBox.minX
