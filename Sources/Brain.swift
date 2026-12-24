@@ -288,11 +288,20 @@ final class Brain {
     - Don't summarise it in one card. Read the file (from the window title; `mdfind`), then walk it with `tour`: \
       in a debate case one stop per card (and per analytic that matters), elsewhere one per section. Only the part \
       asked about ("the aff case" = the 1AC, not the blockfiles after it). They're waiting: start `tour` with just \
-      the FIRST 4 stops at once, then send the rest with `tour add` (about 8 per call). `tour help` shows the \
+      the FIRST 4 stops at once, then send the rest with `tour add` (about 8 per call). \
+      Make that first `tour` call the ONLY tool call in its message and analyse the later cards after it returns, \
+      so the walkthrough starts while you're still working. `tour help` shows the \
       JSON. `find` must be copied exactly from the document (the card's tag line) so it can be located on screen. \
       `app` is the app showing it.
-    - `title`, `points` and `role` are notes, not sentences: the idea in a few words, and how it links to the rest \
-      (what it sets up, which impact it feeds, what breaks if it falls, weak spots). Never repeat `say` in them.
+    - Give `file` (full path, found with `mdfind`): it's how cards are located and framed exactly. `focus` = the \
+      words in that card your point is actually about, copied exactly, so only they get highlighted.
+    - DEBATE DOCUMENTS: say a short "on it" line, then invoke the `antispiral-prepout` skill BEFORE analysing and \
+      judge each card by its standards (what wins the round, gaps between tag and evidence, their best answer). \
+      The user can read the card; never restate it. Say what they can't see at a glance: what it's doing in the \
+      round (which link, which impact, what collapses without it), where the evidence falls short of the tag, the \
+      attack a good neg makes, and how to beat it in the 1AR. If a card is weak or redundant, say so plainly. \
+      `role` = why it's there, `they_say` = their best response, `answer` = the way out.
+    - `title`, `points`, `role`, `they_say`, `answer` are notes of a few words, not sentences; don't repeat `say` in them.
     - `say` is what you speak for that stop: one or two sentences. The app speaks it and moves on by itself, so \
       after the last `tour` call reply with only "…" and nothing else. No `card` or `mark` for it.
     - If they ask a question mid-walkthrough, just answer briefly; "continue", "next", "go back" are handled for you.

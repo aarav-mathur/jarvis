@@ -14,7 +14,11 @@ struct TourPlan: Decodable {
         var points: [String]?       // a few words each, not sentences
         var role: String?           // what it does for the whole
         var say: String
+        var focus: String?          // words in the passage that the point hinges on
+        var they_say: String?       // the opponent's best response
+        var answer: String?
     }
+    var doc: String?                // paragraphs of the file, written by the tool
     var title: String
     var thesis: String?
     var app: String?
@@ -144,12 +148,152 @@ final class ScreenReader {
     }
 }
 
+// MARK: - The document behind the screen
+
+/// The file's paragraphs: says where on the page we are, and exactly where each card starts and ends.
+struct DocMap {
+    struct Para: Decodable { var t: String; var h: Int }
+    let text: String                     // every paragraph, letters and digits only, end to end
+    let starts: [Int]
+    let paras: [(norm: [Character], level: Int)]
+
+    init?(path: String?) {
+        guard let path, let data = FileManager.default.contents(atPath: path),
+              let raw = try? JSONDecoder().decode([Para].self, from: data), !raw.isEmpty else { return nil }
+        var all = "", starts: [Int] = [], paras: [(norm: [Character], level: Int)] = [], n = 0
+        for p in raw {
+            let c = ScreenReader.normalize(p.t)
+            starts.append(n); paras.append((c, p.h))
+            all += String(c); n += c.count
+        }
+        self.text = all; self.starts = starts; self.paras = paras
+    }
+
+    /// The card's character range: its heading through the last paragraph before the next heading.
+    func card(_ find: String, after: Int) -> (range: Range<Int>, heading: Int)? {
+        let key = String(ScreenReader.normalize(find).prefix(60))
+        let hits = paras.indices.filter { String(paras[$0].norm).contains(key) }
+        guard let i = hits.first(where: { starts[$0] >= after }) ?? hits.first else { return nil }
+        let end = ((i + 1)..<paras.count).first { paras[$0].level > 0 } ?? paras.count
+        return (starts[i]..<(end < paras.count ? starts[end] : text.count), paras[i].norm.count)
+    }
+
+    /// Where a line read off the screen sits in the file (the occurrence nearest `near`, for repeated text).
+    func offset(of line: [Character], near: Int) -> Int? {
+        guard line.count >= 14 else { return nil }
+        // Try the middle of the line, then its start: tolerates numbering and a misread letter.
+        for skip in [max(0, line.count / 2 - 12), 0, max(0, line.count - 26)] {
+            let piece = String(line[skip..<min(line.count, skip + 24)])
+            var best: Int?
+            var from = text.startIndex
+            while let r = text.range(of: piece, options: .literal, range: from..<text.endIndex) {
+                let at = text.distance(from: text.startIndex, to: r.lowerBound) - skip
+                if best == nil || abs(at - near) < abs(best! - near) { best = at }
+                from = r.upperBound
+            }
+            if let best { return best }
+        }
+        return nil
+    }
+}
+
+/// What to draw for one card, from what's on screen now.
+struct Framing: Equatable {
+    var heading: CGRect?                 // the tag
+    var focus: [CGRect] = []             // the words being talked about
+    var extent: CGRect?                  // how far the card runs
+}
+
+extension ScreenReader {
+    /// Lines of the page itself (not the outline down the side), each with its place in the file.
+    func placed(_ lines: [Line], in doc: DocMap, near: Int) -> [(line: Line, at: Int)] {
+        lines.filter { $0.rect.midX > window.minX + window.width * 0.2 }
+            .compactMap { l in doc.offset(of: l.text, near: near).map { (l, $0) } }
+    }
+
+    func framing(_ lines: [Line], doc: DocMap, card: Range<Int>, heading: Int, focus: String?) -> Framing {
+        var f = Framing()
+        let here = placed(lines, in: doc, near: card.lowerBound).filter { $0.at + $0.line.text.count / 2 >= card.lowerBound
+            && $0.at + $0.line.text.count / 2 < card.upperBound }
+        func union(_ r: [CGRect]) -> CGRect? { r.isEmpty ? nil : r.dropFirst().reduce(r[0]) { $0.union($1) } }
+        f.extent = union(here.map(\.line.rect))
+        f.heading = union(here.filter { $0.at < card.lowerBound + heading - 4 }.map(\.line.rect))
+        if let focus, focus.count > 5 {
+            let key = String(ScreenReader.normalize(focus))
+            let from = doc.text.index(doc.text.startIndex, offsetBy: card.lowerBound)
+            let to = doc.text.index(doc.text.startIndex, offsetBy: card.upperBound)
+            if let r = doc.text.range(of: key, options: .literal, range: from..<to) {
+                let a = doc.text.distance(from: doc.text.startIndex, to: r.lowerBound), b = a + key.count
+                for (line, at) in here {
+                    let n = line.text.count
+                    let lo = max(a, at), hi = min(b, at + n)
+                    guard hi - lo > 3 else { continue }
+                    // The share of the line those words take up.
+                    f.focus.append(CGRect(x: line.rect.minX + line.rect.width * CGFloat(lo - at) / CGFloat(n), y: line.rect.minY,
+                                          width: line.rect.width * CGFloat(hi - lo) / CGFloat(n), height: line.rect.height))
+                }
+            }
+        }
+        return f
+    }
+
+    /// Jump to a card: work out from the text in view how far away it is, go there, correct, repeat.
+    func jump(to card: Range<Int>, heading: Int, focus: String?, doc: DocMap, cancelled: () -> Bool) -> (Framing, [Line])? {
+        var lines = read()
+        var expected = card.lowerBound
+        var perChar: CGFloat = 0
+        let top = { self.window.minY + 130 }
+        for hop in 0..<14 {
+            if cancelled() { return nil }
+            let here = placed(lines, in: doc, near: expected).sorted { $0.line.rect.minY < $1.line.rect.minY }
+            if let tag = here.first(where: { $0.at >= card.lowerBound - 6 && $0.at < card.lowerBound + max(8, heading - 4) }) {
+                let gap = tag.line.rect.minY - top()
+                if abs(gap) > 50 { scroll(gap); lines = read() }
+                var f = framing(lines, doc: doc, card: card, heading: heading, focus: focus)
+                // The words under discussion are further down a long card: bring them into view.
+                if let focus, focus.count > 5, f.focus.isEmpty, let ext = f.extent, ext.maxY > window.maxY - 90 {
+                    for _ in 0..<3 where f.focus.isEmpty && !cancelled() {
+                        scroll(window.height * 0.55); lines = read()
+                        f = framing(lines, doc: doc, card: card, heading: heading, focus: focus)
+                    }
+                }
+                return (f, lines)
+            }
+            guard !here.isEmpty else { scroll(hop % 2 == 0 ? window.height * 0.5 : -window.height * 1.2); lines = read(); continue }
+            let mid = here[here.count / 2]
+            if let a = here.first, let b = here.last, b.at - a.at > 150 {
+                perChar = max(0.08, min(1.5, (b.line.rect.minY - a.line.rect.minY) / CGFloat(b.at - a.at)))
+            }
+            if perChar == 0 { perChar = 0.3 }
+            var move = CGFloat(card.lowerBound - mid.at) * perChar + (mid.line.rect.minY - top())
+            if hop > 4 { move *= 0.7 }                       // don't swing back and forth
+            if abs(move) < 80 { move = card.lowerBound > mid.at ? window.height * 0.4 : -window.height * 0.4 }
+            expected = mid.at + Int(move / perChar)
+            scroll(move)
+            lines = read()
+        }
+        return nil
+    }
+}
+
+extension Framing {
+    /// Too small a difference to redraw (text recognition wobbles by a point or two).
+    func near(_ o: Framing) -> Bool {
+        func close(_ a: CGRect?, _ b: CGRect?) -> Bool {
+            guard let a, let b else { return a == nil && b == nil }
+            return abs(a.minX - b.minX) < 6 && abs(a.minY - b.minY) < 5 && abs(a.height - b.height) < 8 && abs(a.width - b.width) < 12
+        }
+        return close(heading, o.heading) && close(extent, o.extent) && focus.count == o.focus.count
+            && zip(focus, o.focus).allSatisfy { close($0, $1) }
+    }
+}
+
 // MARK: - Model & view
 
 final class TourModel: ObservableObject {
     @Published var plan: TourPlan?
     @Published var index = 0
-    @Published var highlight: CGRect?       // the passage, screen coords from the top left
+    @Published var framing = Framing()      // screen coords from the top left
     @Published var panel = CGRect.zero
     @Published var paused = false
 }
@@ -162,11 +306,22 @@ struct TourView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
             if let plan = model.plan, plan.stops.indices.contains(model.index) {
-                if let h = model.highlight?.insetBy(dx: -10, dy: -7) {
-                    Bracket(cut: 12).stroke(JarvisColors.cyan, lineWidth: 2.5)
-                        .background(Bracket(cut: 12).fill(JarvisColors.cyan.opacity(0.07)))
+                // The words being talked about, lit on the page.
+                ForEach(Array(model.framing.focus.enumerated()), id: \.offset) { _, r in
+                    RoundedRectangle(cornerRadius: 3).fill(Color(red: 1, green: 0.72, blue: 0.1).opacity(0.32))
+                        .overlay(Rectangle().fill(Color(red: 1, green: 0.55, blue: 0)).frame(height: 3), alignment: .bottom)
+                        .frame(width: r.width + 6, height: r.height + 5).position(x: r.midX, y: r.midY)
+                        .shadow(color: .orange, radius: 5)
+                }
+                // A thin rule down the margin: this is how far the card runs.
+                if let e = model.framing.extent {
+                    Capsule().fill(JarvisColors.cyan.opacity(0.8)).frame(width: 3, height: e.height)
+                        .position(x: e.minX - 12, y: e.midY).shadow(color: JarvisColors.cyan, radius: 4)
+                }
+                if let h = model.framing.heading?.insetBy(dx: -7, dy: -5) {
+                    Bracket(cut: 10).stroke(JarvisColors.cyan, lineWidth: 2)
                         .frame(width: h.width, height: h.height).position(x: h.midX, y: h.midY)
-                        .shadow(color: JarvisColors.cyan, radius: 9)
+                        .shadow(color: JarvisColors.cyan, radius: 7)
                     link(from: h)
                 }
                 breakdown(plan)
@@ -176,13 +331,13 @@ struct TourView: View {
         }
         .ignoresSafeArea()
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.index)
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.highlight)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.framing)
     }
 
     /// The connector from the framed passage to its breakdown.
     private func link(from h: CGRect) -> some View {
         let toRight = model.panel.midX > h.midX
-        let a = CGPoint(x: toRight ? h.maxX : h.minX, y: h.minY + min(18, h.height / 2))
+        let a = CGPoint(x: toRight ? h.maxX : h.minX - 12, y: h.minY + min(18, h.height / 2))
         let b = CGPoint(x: toRight ? model.panel.minX : model.panel.maxX, y: model.panel.minY + 90)
         return Path { p in
             p.move(to: a)
@@ -207,6 +362,16 @@ struct TourView: View {
     private func arrow() -> some View {
         Image(systemName: "arrow.down").font(.system(size: 11, weight: .bold)).foregroundStyle(JarvisColors.cyan)
             .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func note(_ heading: String, _ text: String, _ accent: Color) -> some View {
+        arrow()
+        box(accent) {
+            VStack(alignment: .leading, spacing: 2) {
+                label(heading, accent == JarvisColors.blue ? JarvisColors.cyan : accent)
+                Text(text).font(JarvisFont.body(14, .semibold)).foregroundStyle(.white).lineLimit(3)
+            }
+        }
     }
 
     private func breakdown(_ plan: TourPlan) -> some View {
@@ -257,15 +422,9 @@ struct TourView: View {
                     }
                 }
             }
-            if let role = stop.role {
-                arrow()
-                box(JarvisColors.blue) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        label("What it does for the case")
-                        Text(role).font(JarvisFont.body(14, .semibold)).foregroundStyle(.white).lineLimit(3)
-                    }
-                }
-            }
+            if let role = stop.role { note("Why it's in the case", role, JarvisColors.blue) }
+            if let t = stop.they_say { note("They'll say", t, .orange) }
+            if let a = stop.answer { note("Your answer", a, JarvisColors.mint) }
         }
     }
 }
@@ -279,9 +438,10 @@ final class TourGuide {
     private var follow: Timer?
     private var advance: Timer?
     private var reader: ScreenReader?
-    private var passage: CGRect?          // where the current card's tag is
-    private var following: CGRect?        // and the next one, if it's in view
+    private var doc: DocMap?
+    private var card: (range: Range<Int>, heading: Int)?
     private var looking = false
+    private var lastStart = 0             // cards are visited in file order
     private var app: NSRunningApplication?
     private var generation = 0
     private let inbox = NSHomeDirectory() + "/.jarvis/tours"
@@ -342,8 +502,9 @@ final class TourGuide {
         model.plan = plan
         onStart()
         reader = ScreenReader(pid: target.processIdentifier)
+        doc = DocMap(path: plan.doc)
         log("tour: \(plan.stops.count) stops in \(target.localizedName ?? "?")")
-        model.panel = Stage.corner(size: CGSize(width: TourView.width, height: 520), avoid: [])
+        model.panel = Stage.corner(size: CGSize(width: TourView.width, height: 640), avoid: [])
         show(0)
         follow = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: true) { [weak self] _ in self?.track() }
     }
@@ -366,23 +527,34 @@ final class TourGuide {
         let gen = generation
         model.index = i
         model.paused = false
-        model.highlight = nil
-        passage = nil
+        model.framing = Framing()
+        card = nil
         looking = true
         app?.activate()
         let stop = plan.stops[i]
-        let next = plan.stops.indices.contains(i + 1) ? plan.stops[i + 1].find : nil
+        let doc = self.doc, after = lastStart
         work.asyncAfter(deadline: .now() + 0.15) {
-            let found = reader.reveal(stop.find) { DispatchQueue.main.sync { gen != self.generation } }
-            let after = found.flatMap { f in next.flatMap { ScreenReader.find($0, in: f.lines, window: reader.window) } }
+            let cancelled = { DispatchQueue.main.sync { gen != self.generation } }
+            let began = Date()
+            var card: (range: Range<Int>, heading: Int)?
+            var framing = Framing()
+            if let doc, let c = doc.card(stop.find, after: i == 0 ? 0 : after) {
+                card = c
+                framing = reader.jump(to: c.range, heading: c.heading, focus: stop.focus, doc: doc, cancelled: cancelled)?.0 ?? Framing()
+            } else {
+                // No file to go by: frame the heading alone rather than guess how far it runs.
+                framing.heading = reader.reveal(stop.find, cancelled: cancelled)?.rect
+            }
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
                 self.looking = false
-                self.passage = found?.rect
-                self.following = after
-                if found == nil { self.log("tour: couldn't find card \(i + 1) on screen") }
+                self.card = card
+                self.lastStart = card?.range.lowerBound ?? self.lastStart
+                self.model.framing = framing
                 self.place()
-                if found != nil { self.log("tour: card \(i + 1)/\(self.model.plan?.stops.count ?? 0) framed, panel x=\(Int(self.model.panel.minX))") }
+                self.log(String(format: "tour: card %d/%d %@ in %.1fs (focus lines %d)", i + 1, self.model.plan?.stops.count ?? 0,
+                                framing.heading == nil && framing.extent == nil ? "NOT found" : "framed",
+                                Date().timeIntervalSince(began), framing.focus.count))
                 if !self.model.paused && !self.say(stop.say) { self.wait(7) }
             }
         }
@@ -398,17 +570,16 @@ final class TourGuide {
         guard !looking, let plan = model.plan else { return }
         looking = true
         let gen = generation, i = model.index
-        let find = plan.stops[i].find
-        let next = plan.stops.indices.contains(i + 1) ? plan.stops[i + 1].find : nil
+        let stop = plan.stops[i], doc = self.doc, card = self.card
         work.async {
             let lines = reader.read()
-            let now = ScreenReader.find(find, in: lines, window: reader.window)
-            let after = next.flatMap { ScreenReader.find($0, in: lines, window: reader.window) }
+            var framing = Framing()
+            if let doc, let card { framing = reader.framing(lines, doc: doc, card: card.range, heading: card.heading, focus: stop.focus) }
+            else { framing.heading = ScreenReader.find(stop.find, in: lines, window: reader.window) }
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
                 self.looking = false
-                self.passage = now
-                self.following = after
+                if !framing.near(self.model.framing) { self.model.framing = framing }
                 self.place()
             }
         }
@@ -417,18 +588,9 @@ final class TourGuide {
     private func place() {
         guard model.plan != nil, let reader else { return }
         let win = reader.window
-        var card: CGRect?
-        if let tag = passage {
-            // The card runs from its tag to the next one, or a fair way down.
-            var bottom = min(win.maxY - 12, tag.maxY + 240)
-            if let next = following, next.minY > tag.maxY { bottom = min(next.minY - 8, win.maxY - 12) }
-            // The frame spans the text column.
-            card = CGRect(x: tag.minX, y: tag.minY, width: max(tag.width, win.maxX - 24 - tag.minX), height: max(tag.height, bottom - tag.minY))
-                .intersection(win)
-        }
-        if let c = card, let old = model.highlight, abs(c.minY - old.minY) < 5, abs(c.minX - old.minX) < 5,
-           abs(c.height - old.height) < 12 {} else if model.highlight != card { model.highlight = card }
-        let size = CGSize(width: TourView.width, height: 520)
+        let f = model.framing
+        let card = [f.extent, f.heading].compactMap { $0 }.reduce(nil as CGRect?) { $0?.union($1) ?? $1 }
+        let size = CGSize(width: TourView.width, height: 640)
         // Room to the left of the text (CardMirror's outline)? Sit there, covering none of it.
         let gutter = card.flatMap { c -> CGRect? in
             c.minX - win.minX >= size.width - 4 ? CGRect(x: max(Stage.bounds.minX, c.minX - size.width - 12),
@@ -479,8 +641,8 @@ final class TourGuide {
         generation += 1
         advance?.invalidate(); follow?.invalidate()
         model.plan = nil
-        model.highlight = nil
-        reader = nil; passage = nil; following = nil
+        model.framing = Framing()
+        reader = nil; doc = nil; card = nil; lastStart = 0
         window.orderOut(nil)
     }
 }

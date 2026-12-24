@@ -3,8 +3,12 @@
 
   tour <<'EOF'
   {"title": "Short name", "thesis": "the whole argument in under 12 words", "app": "cardmirror",
+   "file": "/full/path/to/the/document.docx",
    "stops": [
      {"find": "first 6-10 words of the passage's tag/heading, copied exactly",
+      "focus": "6-20 consecutive words from the passage's body that your point hinges on, copied exactly",
+      "they_say": "the opponent's best response, under 14 words",
+      "answer": "how to beat that response, under 14 words",
       "section": "Advantage 1",
       "title": "3-6 word name for this card",
       "points": ["2-6 words", "2-6 words"],
@@ -17,12 +21,16 @@
   EOF
   tour stop
 
-JARVIS.app scrolls to each passage, frames it, shows title/points/role beside it, speaks `say`, then moves on.
+`file` (.docx, .md or .txt) is how each passage is located and its exact start and end known: always give it.
+JARVIS.app jumps to each passage, frames its heading, highlights `focus`, shows the notes beside it, speaks
+`say`, then moves on. `focus`, `they_say` and `answer` are optional for non-debate documents.
 """
 import json
 import os
 import sys
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 
 
 def send(data, kind="plan"):
@@ -34,9 +42,49 @@ def send(data, kind="plan"):
     os.rename(path + ".tmp", path)
 
 
-def check(stops):
+BOX = os.path.expanduser("~/.jarvis/tours")
+
+
+def norm(s):
+    return "".join(c for c in s.lower() if c.isalnum())
+
+
+def paragraphs(path):
+    """[{t: text, h: heading level or 0}] for a .docx (Verbatim styles) or a plain text / markdown file."""
+    if path.lower().endswith(".docx"):
+        w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        root = ET.fromstring(zipfile.ZipFile(path).read("word/document.xml"))
+        out = []
+        for p in root.iter(w + "p"):
+            style = p.find(f"{w}pPr/{w}pStyle")
+            name = style.get(w + "val") if style is not None else ""
+            text = "".join(t.text or "" for t in p.iter(w + "t"))
+            if text.strip():
+                level = int(name[7:]) if name.startswith("Heading") and name[7:].isdigit() else 0
+                out.append({"t": text, "h": level})
+        return out
+    with open(path, errors="replace") as f:
+        return [{"t": l.lstrip("# ").rstrip(), "h": len(l) - len(l.lstrip("#"))} for l in f if l.strip()]
+
+
+def check(stops, doc):
+    """Stops must be complete and findable; returns warnings about ones that won't highlight."""
+    warnings, at = [], 0
     for s in stops:
         assert s["find"] and s["title"] and s["say"]
+        if not doc:
+            continue
+        key = norm(s["find"])[:60]
+        hits = [i for i, p in enumerate(doc) if key in norm(p["t"])]
+        if not hits:
+            warnings.append(f"not in the file, fix `find`: {s['find'][:60]!r}")
+            continue
+        at = next((i for i in hits if i >= at), hits[0])
+        if s.get("focus"):
+            end = next((j for j in range(at + 1, len(doc)) if doc[j]["h"]), len(doc))
+            if norm(s["focus"]) not in norm(" ".join(p["t"] for p in doc[at:end])):
+                warnings.append(f"`focus` isn't word for word in card {s['title']!r}")
+    return warnings
 
 
 def main():
@@ -44,11 +92,13 @@ def main():
         try:
             stops = json.load(sys.stdin)
             assert stops
-            check(stops)
+            with open(os.path.join(BOX, "current.doc")) as f:
+                doc = json.load(f)
+            warnings = check(stops, doc)
         except Exception as e:
             sys.exit(f"ERROR: bad stops ({e!r}); see: tour help")
         send({"add": stops}, "add")
-        print(f"added {len(stops)} stops")
+        print("\n".join([f"added {len(stops)} stops"] + warnings))
         return
     if len(sys.argv) > 1:
         if sys.argv[1] == "stop":
@@ -60,10 +110,18 @@ def main():
     try:
         plan = json.load(sys.stdin)
         assert plan["title"] and plan["stops"]
-        check(plan["stops"])
+        doc = paragraphs(os.path.expanduser(plan["file"])) if plan.get("file") else []
+        warnings = check(plan["stops"], doc)
     except Exception as e:
         sys.exit(f"ERROR: bad plan ({e!r}); see: tour help")
+    os.makedirs(BOX, exist_ok=True)
+    with open(os.path.join(BOX, "current.doc"), "w") as f:
+        json.dump(doc, f)
+    if doc:
+        plan["doc"] = os.path.join(BOX, "current.doc")
     send(plan)
+    for w in warnings:
+        print(w)
     print(f"walkthrough started ({len(plan['stops'])} stops). JARVIS.app now narrates it: reply with only …")
 
 

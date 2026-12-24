@@ -65,7 +65,8 @@ Tip: create a self-signed code-signing certificate named `JARVIS Local Signing` 
 ## Live display
 
 "Break down this case" walks through the document card by card (`tour`): it scrolls to each card, frames it,
-shows the idea and its job in the case beside it, and talks. Say "next", "go back", "continue" or "stop".
+highlights the words it's discussing and shows its analysis beside it (for debate files, using your
+prep skill: why the card is there, their best answer, yours). Say "next", "go back", "continue" or "stop".
 
 JARVIS draws on the screen itself (`mark`): arrows for moves, boxes around what it means, each with its reason,
 and a ripple wherever it clicks. The panel and cards move beside whatever you're working in.
