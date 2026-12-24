@@ -83,12 +83,17 @@ final class Listener {
         engineWanted = true
         _ = installTapAndStart()           // if the mic isn't ready, the watchdog keeps trying
         startWatchdog()
+        // `queue: nil` matters: the engine posts this from its own queue. Asking for the main queue makes that
+        // queue wait for main, while main may be waiting for it (releasing an engine): the app froze that way.
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil,
-                                               queue: .main) { [weak self] note in
-            guard let self, note.object as AnyObject === self.engine else { return }
-            // Mic/headphones changed: the engine stops itself. Bring it back.
-            self.onStatus?("audio configuration changed — restarting mic")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.restartEngine() }
+                                               queue: nil) { [weak self] note in
+            guard let changed = (note.object as AnyObject?).map(ObjectIdentifier.init) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                guard let self, changed == ObjectIdentifier(self.engine) else { return }
+                // Mic/headphones changed: the engine stops itself. Bring it back.
+                self.onStatus?("audio configuration changed — restarting mic")
+                self.restartEngine()
+            }
         }
         if wakeEnabled { enterWake() } else { mode = .paused }
     }
@@ -103,6 +108,9 @@ final class Listener {
         set { lock.lock(); _lastBuffer = newValue; lock.unlock() }
     }
     private(set) var restarts = 0
+    private var stalls: [Date] = []
+    /// Echo cancellation can leave the mic delivering nothing; after repeated stalls we go without it for a while.
+    private var plainMicUntil = Date.distantPast
 
     /// Seconds since the mic last delivered audio.
     var micSilentFor: TimeInterval { Date().timeIntervalSince(lastBuffer) }
@@ -111,8 +119,14 @@ final class Listener {
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self, self.engineWanted else { return }
-            if !self.engine.isRunning || self.micSilentFor > 3 {
+            if !self.engine.isRunning || self.micSilentFor > 4 {
                 self.onStatus?("mic stalled (running=\(self.engine.isRunning), silent \(Int(self.micSilentFor))s) — restarting")
+                // Only "running but deaf" counts; an engine stopped by a device change is normal.
+                if self.engine.isRunning { self.stalls = self.stalls.filter { Date().timeIntervalSince($0) < 60 } + [Date()] }
+                if self.stalls.count >= 2, Date() > self.plainMicUntil {
+                    self.onStatus?("mic keeps stalling — turning echo cancellation off for 10 minutes")
+                    self.plainMicUntil = Date().addingTimeInterval(600)
+                }
                 self.restartEngine()
             }
         }
@@ -145,10 +159,12 @@ final class Listener {
     private func connectMic() -> Bool {
         let input = engine.inputNode
         // Apple's echo cancellation, so the speakers (JARVIS's own voice) are mostly removed from the mic.
-        do {
-            try input.setVoiceProcessingEnabled(true)
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-        } catch { onStatus?("echo cancellation unavailable: \(error.localizedDescription)") }
+        if Date() > plainMicUntil {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+            } catch { onStatus?("echo cancellation unavailable: \(error.localizedDescription)") }
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             onStatus?("no usable microphone input"); return false
