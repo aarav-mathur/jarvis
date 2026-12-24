@@ -14,7 +14,7 @@ final class JarvisModel: ObservableObject {
     @Published var acceptsTyping = false
     @Published var focusTick = 0
 
-    @Published var muted = false              // mic and voice off
+    @Published var muted = false              // mic off; JARVIS still works and talks
 
     var onMute: (() -> Void)?
     var onSubmit: ((String) -> Void)?

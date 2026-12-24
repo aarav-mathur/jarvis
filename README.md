@@ -9,7 +9,8 @@ The brain is [Claude Code](https://claude.com/claude-code) running headless, so 
 - **Wake word + hotkey** — on-device speech recognition listens for "Hey Jarvis"; ⌥Space opens it too (and you can type instead of talk).
 - **Notch bubble UI** — a black Dynamic-Island-style bubble grows out of the notch. No windows, no text on screen:
   - spinning ring = working · green bars = you're talking · blue bars = JARVIS is talking · dots = working quietly
-- **Mute button** — left of the orb whenever the bubble is up. Muted means mic and voice off; the bubble stays until you unmute.
+- **Mute button** — left of the orb whenever the bubble is up. Muted means JARVIS can't hear you; it keeps working and talking, and the button stays until you unmute.
+- **Places** — "what's around…" is answered from Apple Maps data by the `places` tool, using your Mac's location.
 - **Wake word every time** — nothing is taken as a command without "Jarvis" or ⌥Space, so conversations around it are ignored. Say "Jarvis, …" to add or correct something while it works or talks.
 - **Voice controls** — "Be quiet, Jarvis" stops speech; "Stop, Jarvis" stops the current action.
 - **Instant commands** — "open Chrome", "open YouTube", "search for …", "close this tab", volume — handled locally with no AI round-trip.

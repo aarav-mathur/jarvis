@@ -10,6 +10,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
 cp Info.plist "$APP/Contents/Info.plist"
 cp -R tools "$APP/Contents/Resources/tools"
 cp -R Resources/hud "$APP/Contents/Resources/hud"
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 helpers/places.swift -o "$APP/Contents/Resources/tools/places"
 # Sign with the stable local identity so macOS remembers permissions across rebuilds.
 if security find-identity -p codesigning | grep -q "JARVIS Local Signing"; then
   codesign --force --sign "JARVIS Local Signing" "$APP"

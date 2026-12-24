@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let brain = Brain()
     let voice = Voice()
     let hud = HUD()
+    let location = LocationKeeper()
 
     var panel: JarvisPanel!
     var statusItem: NSStatusItem!
@@ -86,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onAsk = { [weak self] q in self?.submit("[Asked on the teaching display] " + q) }
         listener.start()
         startWatchdog()
+        location.start()
         brain.warm()            // session up and prompt cached before the first request
         _ = Apps.find("")       // build the app index now, not on the first "open X"
     }
@@ -183,12 +185,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.busy = brain.isBusy
         if hud.isOpen { hud.setBusy(brain.isBusy) }
 
-        if model.muted {
+        if voice.isSpeaking {
+            setAudio(.jarvis)
+            if model.muted { listener.pause() } else { listener.listenForControl() }
+        } else if model.muted {
             setAudio(.none)
             listener.pause()
-        } else if voice.isSpeaking {
-            setAudio(.jarvis)
-            listener.listenForControl()
         } else if awaitingCommand {
             setAudio(.user)
         } else {
@@ -205,16 +207,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private var canSpeak: Bool { speakReplies && !model.muted }
-
-    /// The button beside the orb: mic and voice off until clicked again. A running task carries on.
+    /// The button beside the orb: stops JARVIS hearing you until clicked again. It keeps working and talking.
     private func toggleMute() {
         model.muted.toggle()
         Log.write(model.muted ? "muted" : "unmuted")
         if model.muted {
             awaitingCommand = false
-            heldReplies = []
-            voice.stop(notify: false)
+            listener.pause()
+            speakHeldReplies()
         }
         refresh()
     }
@@ -222,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func speakHeldReplies() {
         let held = heldReplies
         heldReplies = []
-        if canSpeak { held.forEach { voice.enqueue($0) } }
+        if speakReplies { held.forEach { voice.enqueue($0) } }
     }
 
     private func smoothLevel(_ l: Double) {
@@ -305,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fast.run()
             brain.addNote(fast.note)
             panel.releaseFocus()
-            if fast.say.isEmpty || !canSpeak {
+            if fast.say.isEmpty || !speakReplies {
                 NSSound(named: "Pop")?.play()
             } else {
                 voice.speak(fast.say)
@@ -350,10 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.write("jarvis: \(t)")
             lastActivity = Date()
             // Don't talk over you (it would also cut off what you're saying).
-            if awaitingCommand { heldReplies.append(t) } else if canSpeak { voice.enqueue(t) }
+            if awaitingCommand { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
         case .error(let err):
             Log.write("error: \(err)")
-            if canSpeak { voice.enqueue("My apologies, Areb — that didn't work.") }
+            if speakReplies { voice.enqueue("My apologies, Areb — that didn't work.") }
         case .idle:
             refresh()
         }

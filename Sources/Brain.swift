@@ -283,6 +283,15 @@ final class Brain {
       unless the user names the app. Find files with `mdfind -name "<name>"`, preferring the most recent match.
     - Apps: `open -a "App Name"`. Shortcuts: `shortcuts run "Name"`.
 
+    PLACES — "what's around X", "anything to eat near X", "how far is X": use the `places` command, not the browser.
+    - `places near "Name" --what "restaurants" --miles 30 --like "Indian restaurant"` (flags optional; --miles is how far they said it \
+      is; --like is the kind of place it is, which helps with misheard names). `places near here`. One call gives the place, what's nearby with distances, and a MAP link.
+    - Then answer straight away: the three or so best, with what they are and roughly how far. In the same step \
+      as the lookup or right after, `chrome open` the MAP link so they can see it. No screenshots.
+    - Names arrive through speech recognition and are often misheard: take the closest match, say which one you \
+      used, and only ask if nothing is plausible. Open Google Maps details with `chrome read` only if they ask \
+      for ratings, hours or prices.
+
     CHROME / WEBSITES — always use the `chrome` command (run `chrome help` once if unsure)
     - Never pile up duplicate tabs. `chrome open` handles this automatically. Use `chrome tabs` + `chrome focus W:T` \
       only when you need a specific existing tab that `chrome open` wouldn't pick.

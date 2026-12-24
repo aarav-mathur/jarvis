@@ -14,6 +14,8 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>JARVIS listens for “Hey Jarvis” and your spoken commands.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>JARVIS transcribes your voice on-device to understand commands.</string>
+    <key>NSLocationUsageDescription</key><string>JARVIS uses your location to answer “what’s near here”.</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>JARVIS uses your location to answer “what’s near here”.</string>
     <key>NSAppleEventsUsageDescription</key><string>JARVIS controls apps on your behalf when you ask it to.</string>
 </dict>
 </plist>
