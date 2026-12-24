@@ -20,11 +20,18 @@ final class Listener {
     var onStatus: ((String) -> Void)?
     var onControl: ((Control) -> Void)?
     var onLevel: ((Double) -> Void)?
-    /// "Jarvis, …" said while JARVIS is talking: cut in. Argument = words heard after "Jarvis" so far.
+    var onPartial: ((String) -> Void)?
+    /// You spoke while JARVIS was talking: cut in. Argument = what's been heard of you so far.
     var onBargeIn: ((String) -> Void)?
 
-    /// Seconds of silence that end a spoken command.
-    var silenceTimeout: TimeInterval = 1.5
+    /// What JARVIS is saying right now, so its own voice isn't taken for yours.
+    var spokenText: () -> String = { "" }
+    /// Seconds of silence that end a spoken command (shorter for ones that can run instantly).
+    var silenceTimeout: (String) -> TimeInterval = { _ in 1.1 }
+
+    /// Listening while JARVIS works: no wake word, never gives up for silence.
+    private(set) var openMic = false
+    var midSentence: Bool { mode == .command && !commandText.isEmpty }
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var engine = AVAudioEngine()     // replaced on every restart
@@ -131,12 +138,17 @@ final class Listener {
     @discardableResult
     private func installTapAndStart() -> Bool {
         var ok = false
-        if let why = JVCatch({ ok = openMic() }) { onStatus?("mic not ready: \(why)"); return false }
+        if let why = JVCatch({ ok = connectMic() }) { onStatus?("mic not ready: \(why)"); return false }
         return ok
     }
 
-    private func openMic() -> Bool {
+    private func connectMic() -> Bool {
         let input = engine.inputNode
+        // Apple's echo cancellation, so the speakers (JARVIS's own voice) are mostly removed from the mic.
+        do {
+            try input.setVoiceProcessingEnabled(true)
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        } catch { onStatus?("echo cancellation unavailable: \(error.localizedDescription)") }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             onStatus?("no usable microphone input"); return false
@@ -145,7 +157,7 @@ final class Listener {
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self else { return }
             self.lastBuffer = Date()
-            self.request?.append(buffer)
+            self.request?.append(Self.firstChannel(buffer))     // the processed voice
             if let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 {
                 let n = Int(buffer.frameLength)
                 var sum: Float = 0
@@ -164,19 +176,32 @@ final class Listener {
         return true
     }
 
+    /// Voice processing delivers several channels; the recognizer wants one.
+    private static func firstChannel(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+        guard b.format.channelCount > 1, let source = b.floatChannelData,
+              let format = AVAudioFormat(standardFormatWithSampleRate: b.format.sampleRate, channels: 1),
+              let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: b.frameLength),
+              let out = mono.floatChannelData else { return b }
+        mono.frameLength = b.frameLength
+        out[0].update(from: source[0], count: Int(b.frameLength))
+        return mono
+    }
+
     // MARK: - Public control
 
     /// Start capturing a command right away (hotkey, mic button, follow-up).
-    func beginCommand(prefix: String = "", noSpeechTimeout: TimeInterval = 8) {
+    func beginCommand(prefix: String = "", noSpeechTimeout: TimeInterval = 8, openMic: Bool = false) {
         guard engineWanted else { return }
         clearTimers()
+        self.openMic = openMic
         mode = .command
         committed = prefix
         commandText = prefix
         startTask()
         if commandText.isEmpty {
-            noSpeechTimer = Timer.scheduledTimer(withTimeInterval: noSpeechTimeout, repeats: false) { [weak self] _ in
+            noSpeechTimer = Timer.scheduledTimer(withTimeInterval: openMic ? 45 : noSpeechTimeout, repeats: false) { [weak self] _ in
                 guard let self, self.mode == .command, self.commandText.isEmpty else { return }
+                if self.openMic { self.beginCommand(openMic: true); return }   // fresh recognizer
                 self.pause()
                 self.onCommandAbandoned?()
             }
@@ -198,6 +223,7 @@ final class Listener {
 
     func pause() {
         clearTimers()
+        openMic = false
         mode = .paused
         endTask()
     }
@@ -297,6 +323,8 @@ final class Listener {
                 onControl?(c)
             } else if let after = Self.textAfterWakeWord(text) {
                 onBargeIn?(Self.clean(after))
+            } else if let you = Echo.interjection(heard: text, spoken: spokenText()) {
+                onBargeIn?(you)
             } else if text.count > 300 {
                 mode = .paused
                 listenForControl()
@@ -318,6 +346,7 @@ final class Listener {
             let joined = [committed, Self.clean(text)].filter { !$0.isEmpty }.joined(separator: " ")
             guard joined != commandText else { return }
             commandText = joined
+            onPartial?(joined)
             if !joined.isEmpty {
                 noSpeechTimer?.invalidate()
                 armSilenceTimer()
@@ -328,7 +357,7 @@ final class Listener {
 
     private func armSilenceTimer() {
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: silenceTimeout, repeats: false) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: silenceTimeout(commandText), repeats: false) { [weak self] _ in
             self?.finishCommand()
         }
     }

@@ -9,9 +9,15 @@ enum FastPath {
         let run: () -> Void
     }
 
+    /// Where a slow instant command (a places lookup) reports: what to say, what to tell the brain.
+    /// nil say = it couldn't answer well, so hand the original words to Claude.
+    static var report: ((_ say: String?, _ note: String, _ original: String) -> Void)?
+
     static func match(_ raw: String) -> Action? {
-        var t = normalize(raw)
-        guard !t.isEmpty, t.split(separator: " ").count <= 8 else { return nil }
+        let t = normalize(raw)
+        guard !t.isEmpty, t.split(separator: " ").count <= 16 else { return nil }
+        if let a = places(t, original: raw) { return a }
+        guard t.split(separator: " ").count <= 8 else { return nil }
         // --- volume ---
         if let a = volume(t) { return a }
 
@@ -23,6 +29,12 @@ enum FastPath {
         }
         if t == "new tab" || t == "open a new tab" || t == "open new tab" {
             return Action(say: "", note: "opened a new Chrome tab") { chrome(["open", "chrome://newtab", "--new"]) }
+        }
+
+        // "open chrome and maps"
+        if let m = t.firstMatch(#"^(?:open|launch)\s+(?:up\s+)?(.+?)\s+and\s+(?:open\s+(?:up\s+)?)?(.+)$"#),
+           let a = resolve(m[0]), let b = resolve(m[1]) {
+            return Action(say: "Opening both.", note: "\(a.note), then \(b.note)") { a.run(); b.run() }
         }
 
         // Compound or contextual requests need real thinking.
@@ -46,22 +58,86 @@ enum FastPath {
 
         // --- open app / site ---
         if let m = t.firstMatch(#"^(?:open|launch|start|bring up|pull up|switch to|go to|show me|show)\s+(?:up\s+)?(.+?)(?:\s+app)?$"#) {
-            var target = m[0]
-            for pre in ["the ", "my ", "a "] where target.hasPrefix(pre) { target.removeFirst(pre.count) }
-            if let site = website(target) {
-                return Action(say: "Opening \(target).", note: "opened \(site) in Chrome (reusing a tab if one was open)") {
-                    chrome(["open", site])
-                }
+            return resolve(m[0])
+        }
+        return nil
+    }
+
+    private static func resolve(_ spoken: String) -> Action? {
+        var target = spoken
+        for pre in ["the ", "my ", "a "] where target.hasPrefix(pre) { target.removeFirst(pre.count) }
+        if let site = website(target) {
+            return Action(say: "Opening \(target).", note: "opened \(site) in Chrome (reusing a tab if one was open)") {
+                chrome(["open", site])
             }
-            if let app = Apps.find(target) {
-                return Action(say: "Opening \(app.name).", note: "opened the \(app.name) app") {
-                    NSWorkspace.shared.openApplication(at: app.url, configuration: {
-                        let c = NSWorkspace.OpenConfiguration(); c.activates = true; return c
-                    }())
-                }
+        }
+        if let app = Apps.find(target) {
+            return Action(say: "Opening \(app.name).", note: "opened the \(app.name) app") {
+                NSWorkspace.shared.openApplication(at: app.url, configuration: {
+                    let c = NSWorkspace.OpenConfiguration(); c.activates = true; return c
+                }())
             }
         }
         return nil
+    }
+
+    // MARK: - Places
+
+    /// "what's around X", "anything to eat near X, 30 miles from here": one lookup and a card, no AI.
+    static func placesQuery(_ t: String) -> (args: [String], what: String)? {
+        var s = t
+        var miles: String?
+        if let m = s.firstMatch(#"(\d+)\s*miles?(?:\s+(?:from\s+(?:here|me)|away))?"#) {
+            miles = m[0]
+            s = s.replacingOccurrences(of: #"\s*(?:(?:that's|which is|about|like)\s+)*\d+\s*miles?(?:\s+(?:from\s+(?:here|me)|away))?"#,
+                                       with: "", options: .regularExpression)
+        }
+        s = s.replacingOccurrences(of: #"^(?:open\s+(?:up\s+)?(?:google\s+)?maps\s+and\s+)?(?:(?:show|tell)\s+me\s+|find\s+(?:me\s+)?)?"#,
+                                   with: "", options: .regularExpression)
+        let food = #"(?:food|(?:anything|something|somewhere|places?)\s+to\s+eat|restaurants?)"#
+        var what: String?, target: String?
+        if let m = s.firstMatch(#"^(?:what's|whats|what is|what are the things)\s+(?:around|near|nearby|close to)\s+(.+)$"#) {
+            target = m[0]
+        } else if let m = s.firstMatch("^(?:is there |are there )?(?:any |some )?(?:anything )?" + food + #"\s+(?:around|near|close to|by)\s+(.+)$"#) {
+            what = "restaurants"; target = m[0]
+        } else if let m = s.firstMatch(#"^(?:is there |are there )?(?:any |some )?(coffee shops?|coffee|cafes?|gas stations?|hotels?|parks?|indian restaurants?|parking)\s+(?:around|near|close to|by)\s+(.+)$"#) {
+            what = m[0]; target = m[1]
+        }
+        guard var place = target else { return nil }
+        if ["me", "here", "us"].contains(place) { place = "here" }
+        // "this place", "it", "my hotel": needs the screen or the conversation.
+        if (" " + place + " ").range(of: #" (this|that|it|there|my|our|the one) "#, options: .regularExpression) != nil { return nil }
+        var args = ["near", place]
+        if let what { args += ["--what", what] }
+        if let miles { args += ["--miles", miles] }
+        return (args, what ?? "places")
+    }
+
+    private static func places(_ t: String, original: String) -> Action? {
+        guard let q = placesQuery(t) else { return nil }
+        return Action(say: "", note: "") {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process(), out = Pipe()
+                p.executableURL = URL(fileURLWithPath: Brain.workDir + "/bin/places")
+                p.arguments = q.args
+                p.standardOutput = out
+                p.standardError = FileHandle.nullDevice
+                try? p.run()
+                let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                let lines = text.components(separatedBy: "\n")
+                let names = lines.filter { $0.hasPrefix("- ") }.prefix(3).compactMap {
+                    $0.components(separatedBy: " | ").dropFirst().first
+                }
+                let good = p.terminationStatus == 0 && !names.isEmpty && !text.contains("WEAK MATCH")
+                let place = lines.first { $0.hasPrefix("PLACE: ") }?.dropFirst(7).components(separatedBy: " | ").first
+                let say = good ? "Closest \(q.what == "places" ? "" : q.what + " ")\(place.map { "to \($0)" } ?? "to you"): "
+                    + names.joined(separator: ", ") + "." : nil
+                DispatchQueue.main.async {
+                    report?(say, "looked up places for \"\(original)\" and showed a card. Results:\n\(text.prefix(900))", original)
+                }
+            }
+        }
     }
 
     // MARK: - Pieces

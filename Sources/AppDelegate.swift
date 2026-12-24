@@ -6,10 +6,11 @@ import ApplicationServices
 /// Orchestrates the mic, the brain (one ongoing Claude session) and the voice.
 ///
 /// Who is listening for what:
-///   idle or working ................. wake word ("Jarvis") + "stop/be quiet Jarvis"
+///   idle ............................ wake word ("Jarvis") + "stop/be quiet Jarvis"
+///   JARVIS working .................. open mic: just talk
 ///   after wake word / hotkey ........ your command (ends after ~1.5s of silence)
-///   JARVIS talking .................. "be quiet / stop Jarvis", or "Jarvis, …" to cut in
-/// Nothing is ever taken as a command without the wake word or the hotkey.
+///   JARVIS talking .................. just talk over it (its own voice is filtered out)
+/// The mute button closes the mic in every state.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = JarvisModel()
     let listener = Listener()
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let voice = Voice()
     let hud = HUD()
     let location = LocationKeeper()
+    let cards = CardPanel()
 
     var panel: JarvisPanel!
     var statusItem: NSStatusItem!
@@ -51,6 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         listener.onWake = { [weak self] in self?.summon(viaWakeWord: true) }
         listener.onCommand = { [weak self] text in self?.heard(text) }
+        listener.onPartial = { [weak self] text in
+            guard let self, self.listener.openMic else { return }
+            self.setAudio(text.isEmpty ? (self.voice.isSpeaking ? .jarvis : .none) : .user)
+            if !text.isEmpty { self.panel.ensureShown() }
+        }
+        listener.spokenText = { [weak self] in self?.voice.saying ?? "" }
+        listener.silenceTimeout = { FastPath.match($0) != nil ? 0.6 : 1.1 }
         listener.onControl = { [weak self] c in self?.handleControl(c) }
         listener.onBargeIn = { [weak self] after in self?.bargeIn(after) }
         listener.onCommandAbandoned = { [weak self] in
@@ -83,11 +92,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Log.write("launched")
         if CommandLine.arguments.contains("--demo") { runDemo(); return }
+        if CommandLine.arguments.contains("--echotest") { runEchoTest(); return }
         hud.start()
         hud.onAsk = { [weak self] q in self?.submit("[Asked on the teaching display] " + q) }
         listener.start()
         startWatchdog()
         location.start()
+        cards.start()
+        FastPath.report = { [weak self] say, note, original in
+            guard let self else { return }
+            guard let say else { self.askBrain(original); return }
+            Log.write("jarvis: \(say)")
+            self.brain.addNote(note)
+            if self.speakReplies { self.voice.enqueue(say) }
+            self.refresh()
+        }
         brain.warm()            // session up and prompt cached before the first request
         _ = Apps.find("")       // build the app index now, not on the first "open X"
     }
@@ -193,9 +212,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             listener.pause()
         } else if awaitingCommand {
             setAudio(.user)
+        } else if brain.isBusy {
+            // Open mic while working. The short delay keeps the tail of its own voice out.
+            if !(listener.mode == .command && listener.openMic) {
+                setAudio(.none)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                    guard let self, self.brain.isBusy, !self.voice.isSpeaking, !self.awaitingCommand,
+                          !self.model.muted, !(self.listener.mode == .command && self.listener.openMic) else { return }
+                    self.listener.beginCommand(openMic: true)
+                }
+            }
         } else {
             setAudio(.none)
-            listener.resume()            // wake word only, whether idle or working
+            listener.resume()            // idle: wake word only
         }
 
         let show = model.busy || model.audio != .none || awaitingCommand || !model.input.isEmpty || model.muted
@@ -274,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func bargeIn(_ after: String) {
-        // "Jarvis, …" while JARVIS is talking: stop talking and listen.
+        // You spoke over JARVIS: stop talking and listen.
         voice.stop(notify: false)
         awaitingCommand = true
         listener.beginCommand(prefix: after)
@@ -303,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !whileBusy, let fast = FastPath.match(text) {
             Log.write("you: \(text)  ⚡ \(fast.note)")
             fast.run()
-            brain.addNote(fast.note)
+            if !fast.note.isEmpty { brain.addNote(fast.note) }
             panel.releaseFocus()
             if fast.say.isEmpty || !speakReplies {
                 NSSound(named: "Pop")?.play()
@@ -314,6 +343,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         Log.write(whileBusy ? "you (while working): \(text)" : "you: \(text)")
+        askBrain(text)
+    }
+
+    private func askBrain(_ text: String) {
+        let whileBusy = brain.isBusy
         if !voice.isSpeaking { voice.stop(notify: false) }
         // Screen context only for fresh requests; mid-task remarks are about the ongoing task.
         var ctx = whileBusy ? ScreenContext() : context
@@ -350,7 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.write("jarvis: \(t)")
             lastActivity = Date()
             // Don't talk over you (it would also cut off what you're saying).
-            if awaitingCommand { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
+            if awaitingCommand || listener.midSentence { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
         case .error(let err):
             Log.write("error: \(err)")
             if speakReplies { voice.enqueue("My apologies, Areb — that didn't work.") }
@@ -450,6 +484,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate {
+    /// `--echotest`: talk out loud with the talk-over mic on and log whether JARVIS mistakes itself for you.
+    func runEchoTest() {
+        var finished = false
+        voice.onStart = { [weak self] in self?.listener.listenForControl() }
+        voice.onFinish = { [weak self] in
+            guard !finished else { return }
+            finished = true
+            Log.write("echotest: finished speaking")
+            self?.listener.pause()
+        }
+        listener.spokenText = { [weak self] in self?.voice.saying ?? "" }
+        listener.onBargeIn = { heard in Log.write("echotest: HEARD ITSELF: \(heard)") }
+        listener.onControl = { c in Log.write("echotest: HEARD ITSELF: control \(c)") }
+        listener.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            Log.write("echotest: speaking")
+            ["Closest restaurants to Tadka Indian Cuisine: Pancakes and Toast Cafe, Subway, and Chup Chaap.",
+             "General admission is 29 dollars for you and 24 for your brother, open until 8:30 tonight, Areb.",
+             "The aquarium is about a mile and a half from the Cosmopolitan, roughly seven minutes by car."]
+                .forEach { self?.voice.enqueue($0) }
+        }
+    }
+
     /// `open -a JARVIS --args --demo` cycles the bubble through its states (for previewing the design).
     func runDemo() {
         let states: [(Bool, JarvisModel.Audio)] = [(false, .user), (true, .none), (true, .user), (true, .jarvis), (false, .jarvis)]

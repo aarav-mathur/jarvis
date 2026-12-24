@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""card "Title" [--icon SFSYMBOL] [--sub "line"] "icon|title|detail|value|url" ...  — show a card on screen."""
+import json, os, sys, time
+
+args, card = sys.argv[1:], {"items": []}
+if not args or args[0] in ("help", "-h", "--help"):
+    sys.exit(__doc__)
+card["title"] = args.pop(0)
+while args:
+    a = args.pop(0)
+    if a in ("--icon", "--sub") and args:
+        card["icon" if a == "--icon" else "subtitle"] = args.pop(0)
+        continue
+    parts = a.split("|", 4)
+    if len(parts) == 1:
+        card["items"].append({"title": a})
+    else:
+        card["items"].append(dict(zip(("icon", "title", "detail", "value", "url"), parts)))
+box = os.path.expanduser("~/.jarvis/cards")
+os.makedirs(box, exist_ok=True)
+path = os.path.join(box, "%d.json" % (time.time() * 1000))
+with open(path + ".tmp", "w") as f:
+    json.dump(card, f)
+os.rename(path + ".tmp", path)
+print("shown")

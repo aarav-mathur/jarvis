@@ -96,6 +96,7 @@ func offset(_ c: CLLocation, miles d: Double, bearing deg: Double) -> CLLocation
 }
 
 var anchor: CLLocation
+var anchorName = "you"
 if ["here", "me", "my location"].contains(target.lowercased()) {
     guard let here else { print("Location unknown. Ask which city the user is in, then use --from."); exit(1) }
     anchor = here
@@ -133,6 +134,7 @@ if ["here", "me", "my location"].contains(target.lowercased()) {
     let ranked = found.filter { seen.insert(describe($0)).inserted }.sorted { score($0) > score($1) }
     if let best = ranked.first {
         anchor = location(best)
+        anchorName = best.name ?? target
         if nameMatch(best.name ?? "", target) < 0.45 {
             print("WEAK MATCH: nothing clearly called \"\(target)\". Say so, name your guess, and ask them to confirm or spell it.")
         }
@@ -143,6 +145,7 @@ if ["here", "me", "my location"].contains(target.lowercased()) {
         }
     } else if let a = geocode(target), here.map({ miles($0, a) <= max(100, radius * 1.5) }) ?? true {
         anchor = a
+        anchorName = target
         print("PLACE: \(target)")
     } else {
         print("Nothing like \"\(target)\" nearby. Retry once with --like \"<kind of place, e.g. Indian restaurant>\" or another spelling; else ask the user."); exit(1)
@@ -164,3 +167,29 @@ if nearby.isEmpty { print("none found") }
 for (i, d) in nearby.prefix(12) { print(String(format: "- %.1f mi | ", d) + describe(i)) }
 let q = (what ?? "things to do").addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "places"
 print(String(format: "\nMAP: https://www.google.com/maps/search/%@/@%.5f,%.5f,15z", q, anchor.coordinate.latitude, anchor.coordinate.longitude))
+
+// Put the same results on screen as a card (the app picks it up).
+func symbol(_ i: MKMapItem) -> String {
+    switch i.pointOfInterestCategory {
+    case .restaurant?: return "fork.knife"
+    case .cafe?, .bakery?: return "cup.and.saucer.fill"
+    case .park?, .nationalPark?, .beach?: return "leaf.fill"
+    case .museum?, .library?: return "building.columns.fill"
+    case .movieTheater?, .theater?: return "film.fill"
+    case .amusementPark?, .aquarium?, .zoo?: return "ticket.fill"
+    default: return "mappin"
+    }
+}
+if !nearby.isEmpty {
+    let rows: [[String: String]] = nearby.prefix(6).map { i, d in
+        let query = ((i.name ?? "") + " " + (i.placemark.title ?? "")).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return ["icon": symbol(i), "title": i.name ?? "?", "detail": [i.placemark.thoroughfare, i.placemark.locality].compactMap { $0 }.joined(separator: ", "),
+                "value": String(format: "%.1f mi", d), "url": "https://www.google.com/maps/search/" + query]
+    }
+    let card: [String: Any] = ["title": what ?? "Nearby", "subtitle": "Near " + anchorName, "icon": "mappin.and.ellipse", "items": rows]
+    let box = NSHomeDirectory() + "/.jarvis/cards"
+    try? FileManager.default.createDirectory(atPath: box, withIntermediateDirectories: true)
+    if let d = try? JSONSerialization.data(withJSONObject: card) {
+        try? d.write(to: URL(fileURLWithPath: box + "/places.json"), options: .atomic)
+    }
+}

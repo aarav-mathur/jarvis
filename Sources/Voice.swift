@@ -94,6 +94,8 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
     // MARK: - Speaking
 
     private var pendingText: String?
+    /// Everything in the current stretch of speech (for telling JARVIS's voice from yours).
+    private(set) var saying = ""
     private var queue: [String] = []
     private var requestedAt = Date.distantPast
 
@@ -119,6 +121,8 @@ final class Voice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate 
     func enqueue(_ text: String) {
         let clean = text.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        if !isSpeaking { saying = "" }
+        saying += " " + clean
         queue.append(clean)
         if !isSpeaking { startNext() }
     }
