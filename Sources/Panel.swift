@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Combine
 
 // MARK: - Model
 
@@ -13,6 +14,9 @@ final class JarvisModel: ObservableObject {
     @Published var acceptsTyping = false
     @Published var focusTick = 0
 
+    @Published var muted = false              // mic and voice off
+
+    var onMute: (() -> Void)?
     var onSubmit: ((String) -> Void)?
     var onTyping: (() -> Void)?
 }
@@ -24,6 +28,7 @@ struct IslandMetrics {
     var barHeight: CGFloat      // menu-bar / notch height
     var hasNotch: Bool { notchWidth > 0 }
     static let wing: CGFloat = 40
+    static let muteSlot: CGFloat = 26          // mute button, left of the orb
     static let typingHeight: CGFloat = 34
     static let typingWidth: CGFloat = 380
     static let windowWidth: CGFloat = 420
@@ -42,11 +47,15 @@ struct IslandMetrics {
 final class JarvisPanel: NSPanel {
     let model: JarvisModel
     private var host: NSHostingView<IslandView>!
+    private let muteWindow: MuteWindow
+    private var muteVisibility: AnyCancellable?
 
     init(model: JarvisModel) {
         self.model = model
+        muteWindow = MuteWindow(model: model)
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
         isFloatingPanel = true
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)   // above the menu bar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
@@ -59,6 +68,10 @@ final class JarvisPanel: NSPanel {
         canHide = false                 // ⌘H / "hide others" must never take the bubble away
         layout()
         orderFrontRegardless()          // stays in place for good; invisible while idle
+        // The button exists on screen only while the bubble does.
+        muteVisibility = model.$visible.removeDuplicates().sink { [weak muteWindow] visible in
+            if visible { muteWindow?.orderFrontRegardless() } else { muteWindow?.orderOut(nil) }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.layout() }
     }
@@ -87,6 +100,15 @@ final class JarvisPanel: NSPanel {
         } else {
             host.rootView = view
         }
+        // Its own small window over the left wing, so the rest of the menu bar stays click-through.
+        let notchLeft = centerX - m.notchWidth / 2 - (m.hasNotch ? 0 : 4)
+        muteWindow.setFrame(NSRect(x: notchLeft - IslandMetrics.wing - IslandMetrics.muteSlot + 4,
+                                   y: top - m.barHeight + (m.barHeight - 22) / 2, width: 22, height: 22), display: true)
+    }
+
+    override func close() {
+        muteWindow.close()
+        super.close()
     }
 
     func show(typing: Bool) {
@@ -135,6 +157,46 @@ final class JarvisPanel: NSPanel {
               let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowNumber))
                   as? [[String: Any]] else { return false }
         return list.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
+    }
+}
+
+// MARK: - Mute button
+
+final class MuteWindow: NSPanel {
+    init(model: JarvisModel) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isFloatingPanel = true
+        level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        isMovable = false
+        canHide = false
+        contentView = FirstClickHost(rootView: MuteButton(model: model))
+    }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Reacts to the first click even though JARVIS is never the active app.
+final class FirstClickHost<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+struct MuteButton: View {
+    @ObservedObject var model: JarvisModel
+    var body: some View {
+        Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white.opacity(model.muted ? 1 : 0.65))
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(model.muted ? Color(red: 0.9, green: 0.2, blue: 0.25) : Color(white: 0.16)))
+            .contentShape(Rectangle())
+            .onTapGesture { model.onMute?() }
+            .help(model.muted ? "Unmute JARVIS" : "Mute JARVIS")
     }
 }
 
@@ -187,9 +249,13 @@ struct IslandView: View {
 
     private var width: CGFloat {
         guard model.visible else { return max(metrics.notchWidth, 0) }
-        let compact = metrics.notchWidth + IslandMetrics.wing * 2 + (metrics.hasNotch ? 0 : 8)
         return typing ? max(IslandMetrics.typingWidth, compact) : compact
     }
+    private var compact: CGFloat {
+        metrics.notchWidth + IslandMetrics.wing * 2 + IslandMetrics.muteSlot + (metrics.hasNotch ? 0 : 8)
+    }
+    /// The left side is wider (mute button), so the compact bubble sits slightly left of centre.
+    private var shift: CGFloat { -IslandMetrics.muteSlot / 2 }
 
     private var height: CGFloat {
         guard model.visible else { return metrics.hasNotch ? metrics.barHeight : 0 }
@@ -208,14 +274,16 @@ struct IslandView: View {
                 }
             }
             .frame(width: width, height: height)
+            .offset(x: typing || !model.visible ? 0 : shift)
             .opacity(model.visible ? 1 : 0)
 
             if model.visible {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
+                        Color.clear.frame(width: IslandMetrics.muteSlot, height: 1)
                         OrbIcon(busy: model.busy, audio: model.audio, level: model.level)
                             .frame(width: IslandMetrics.wing, height: metrics.barHeight)
-                        Spacer(minLength: metrics.notchWidth)
+                        Spacer().frame(width: metrics.notchWidth + (metrics.hasNotch ? 0 : 8))
                         ZStack {
                             switch model.audio {
                             case .user:
@@ -234,7 +302,8 @@ struct IslandView: View {
                         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: model.busy)
                         .frame(width: IslandMetrics.wing, height: metrics.barHeight)
                     }
-                    .frame(width: width - (typing ? 24 : 0), height: metrics.barHeight)
+                    .frame(width: compact, height: metrics.barHeight)
+                    .offset(x: shift)
 
                     if typing {
                         Text(model.input)

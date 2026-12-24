@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         listener.onStatus = { msg in Log.write("mic: \(msg)") }
 
+        model.onMute = { [weak self] in self?.toggleMute() }
         model.onSubmit = { [weak self] in self?.submit($0) }
         model.onTyping = { [weak self] in
             guard let self, self.awaitingCommand else { return }
@@ -137,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !model.input.isEmpty && !panel.isKeyWindow { model.input = ""; fixed.append("stray typed text") }
         if model.busy != brain.isBusy { fixed.append("busy flag out of sync") }
         // Bubble showing with nothing going on.
-        let shouldShow = brain.isBusy || voice.isSpeaking || awaitingCommand || !model.input.isEmpty
+        let shouldShow = brain.isBusy || voice.isSpeaking || awaitingCommand || !model.input.isEmpty || model.muted
         if model.visible && !shouldShow { fixed.append("bubble stuck visible") }
         if shouldShow && !model.visible { fixed.append("bubble missing") }
         if !fixed.isEmpty {
@@ -182,7 +183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.busy = brain.isBusy
         if hud.isOpen { hud.setBusy(brain.isBusy) }
 
-        if voice.isSpeaking {
+        if model.muted {
+            setAudio(.none)
+            listener.pause()
+        } else if voice.isSpeaking {
             setAudio(.jarvis)
             listener.listenForControl()
         } else if awaitingCommand {
@@ -192,7 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             listener.resume()            // wake word only, whether idle or working
         }
 
-        let show = model.busy || model.audio != .none || awaitingCommand || !model.input.isEmpty
+        let show = model.busy || model.audio != .none || awaitingCommand || !model.input.isEmpty || model.muted
         if show {
             panel.ensureShown()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.verifyBubble() }
@@ -201,10 +205,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var canSpeak: Bool { speakReplies && !model.muted }
+
+    /// The button beside the orb: mic and voice off until clicked again. A running task carries on.
+    private func toggleMute() {
+        model.muted.toggle()
+        Log.write(model.muted ? "muted" : "unmuted")
+        if model.muted {
+            awaitingCommand = false
+            heldReplies = []
+            voice.stop(notify: false)
+        }
+        refresh()
+    }
+
     private func speakHeldReplies() {
         let held = heldReplies
         heldReplies = []
-        if speakReplies { held.forEach { voice.enqueue($0) } }
+        if canSpeak { held.forEach { voice.enqueue($0) } }
     }
 
     private func smoothLevel(_ l: Double) {
@@ -233,6 +251,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let ctx = ContextCapture.capture()
         if !ctx.appName.isEmpty { context = ctx }
+        if model.muted {                      // muted: typing only, mic stays off
+            panel.show(typing: true)
+            return
+        }
         awaitingCommand = true
         model.level = 0
         if !viaWakeWord { listener.beginCommand() }
@@ -283,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fast.run()
             brain.addNote(fast.note)
             panel.releaseFocus()
-            if fast.say.isEmpty || !speakReplies {
+            if fast.say.isEmpty || !canSpeak {
                 NSSound(named: "Pop")?.play()
             } else {
                 voice.speak(fast.say)
@@ -328,10 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Log.write("jarvis: \(t)")
             lastActivity = Date()
             // Don't talk over you (it would also cut off what you're saying).
-            if awaitingCommand { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
+            if awaitingCommand { heldReplies.append(t) } else if canSpeak { voice.enqueue(t) }
         case .error(let err):
             Log.write("error: \(err)")
-            if speakReplies { voice.enqueue("My apologies, Areb — that didn't work.") }
+            if canSpeak { voice.enqueue("My apologies, Areb — that didn't work.") }
         case .idle:
             refresh()
         }
