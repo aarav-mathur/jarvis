@@ -19,7 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let hud = HUD()
     let location = LocationKeeper()
     let cards = CardPanel()
-    let trace = TracePanel()
     let overlay = Overlay()
     let tour = TourGuide()
     /// A walkthrough started in this turn does the talking; drop anything Claude adds after it.
@@ -123,10 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startWatchdog()
         location.start()
         cards.start()
-        overlay.onFocus = { [weak self] in
-            guard let self, self.trace.isVisible else { return }
-            self.trace.reposition()
-        }
         overlay.start()
         tour.say = { [weak self] line in
             guard let self, self.speakReplies else { return false }
@@ -137,15 +132,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tour.onStart = { [weak self] in
             guard let self else { return }
             self.tourSpeaking = self.brain.isBusy
-            self.trace.dismiss()
             self.overlay.clear()
         }
         tour.start()
         FastPath.report = { [weak self] say, note, original in
             guard let self else { return }
             guard let say else { self.askBrain(original); return }
-            self.trace.finishStep("instant", output: "", failed: false)
-            self.trace.finish(after: 9)
             Log.write("jarvis: \(say)")
             self.brain.addNote(note)
             if self.speakReplies { self.voice.enqueue(say) }
@@ -396,17 +388,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Instant path: simple commands run immediately, no AI round-trip.
         if !whileBusy, let fast = FastPath.match(text) {
             Log.write("you: \(text)  ⚡ \(fast.note)")
-            trace.begin(text)
-            if let args = FastPath.placesQuery(FastPath.normalize(text))?.args {
-                let place = args.count > 1 ? args[1] : "here"
-                trace.add(TraceStep(id: "instant", kind: "MAPS", icon: "map", title: "Looking around",
-                                    source: "Apple Maps · \(place)"))
-            } else {
-                trace.add(TraceStep(id: "instant", kind: "INSTANT", icon: "bolt.fill",
-                                    title: fast.note.isEmpty ? "Done" : fast.note.prefix(1).uppercased() + fast.note.dropFirst(),
-                                    source: "no AI needed", state: .done))
-                trace.finish(after: 5)
-            }
             fast.run()
             if !fast.note.isEmpty { brain.addNote(fast.note) }
             panel.releaseFocus()
@@ -429,8 +410,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var ctx = whileBusy ? ScreenContext() : context
         ctx.notes = [hud.summary, tour.summary].compactMap { $0 }
         brain.send(text, context: ctx, whileBusy: whileBusy)
-        // A places lookup that couldn't answer comes back here; its trace is already up.
-        if whileBusy { trace.amend(text) } else { trace.begin(text, context: context.summary) }
         panel.releaseFocus()     // so JARVIS's keystrokes go to your app, not the bubble
         refresh()
     }
@@ -447,7 +426,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             heldReplies = []
             if brain.isBusy {
                 brain.interrupt()
-                trace.finish("HALTED", after: 5)
                 overlay.clear()
                 Log.write("stopped")
                 NSSound(named: "Pop")?.play()
@@ -462,12 +440,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch e {
         case .action(let a):
             Log.write("  · \(a)")
-        case .tool(let id, let name, let input):
-            if !tour.active, let step = TraceStep.from(id: id, name: name, input: input) {
-                trace.add(step, sources: ["MAPS", "SKILL"].contains(step.kind) ? [step.source] : [])
-            }
-        case .toolResult(let id, let output, let failed):
-            if !tour.active { trace.finishStep(id, output: output, failed: failed) }
         case .say(let t):
             Log.write("jarvis: \(t)")
             lastActivity = Date()
@@ -477,12 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if awaitingCommand || listener.midSentence { heldReplies.append(t) } else if speakReplies { voice.enqueue(t) }
         case .error(let err):
             Log.write("error: \(err)")
-            trace.finish("FAULT")
             if speakReplies { voice.enqueue("My apologies, Areb — that didn't work.") }
         case .idle:
             tourSpeaking = false
             if tourAwaitingReply { tourAwaitingReply = false; tour.resume() }
-            trace.finish()
             refresh()
         }
     }

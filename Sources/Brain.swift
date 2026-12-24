@@ -1,9 +1,7 @@
 import Foundation
 
 enum BrainEvent {
-    case action(String)     // a tool call (logged)
-    case tool(id: String, name: String, input: [String: Any])     // the same, for the on-screen trace
-    case toolResult(id: String, output: String, failed: Bool)
+    case action(String)     // a tool call (logged only)
     case say(String)        // something JARVIS wants to say out loud (progress or final answer)
     case error(String)
     case idle               // all requested work finished
@@ -178,24 +176,11 @@ final class Brain {
                     switch block["type"] as? String {
                     case "tool_use":
                         handler?(.action(Brain.describe(block)))
-                        handler?(.tool(id: block["id"] as? String ?? UUID().uuidString, name: block["name"] as? String ?? "tool",
-                                       input: block["input"] as? [String: Any] ?? [:]))
                     case "text":
                         let spoken = Brain.speakable(block["text"] as? String ?? "")
                         if !spoken.isEmpty { spokeThisTurn = true; handler?(.say(spoken)) }
                     default: break
                     }
-                }
-            case "user":                                   // what the tools returned
-                if currentTurnIsSilent { continue }
-                guard let msg = obj["message"] as? [String: Any],
-                      let content = msg["content"] as? [[String: Any]] else { continue }
-                for block in content where block["type"] as? String == "tool_result" {
-                    let parts = block["content"] as? [[String: Any]]
-                    let output = block["content"] as? String
-                        ?? parts?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
-                    handler?(.toolResult(id: block["tool_use_id"] as? String ?? "", output: output,
-                                         failed: block["is_error"] as? Bool ?? false))
                 }
             case "result":
                 let wasSilent = currentTurnIsSilent
@@ -271,10 +256,12 @@ final class Brain {
     - Every piece of text you write is spoken aloud immediately by a text-to-speech voice. Write only what should be heard.
     - Simple tasks (open/switch/search/click something): DON'T acknowledge first — just do it, then confirm in a \
       few words ("Done." / "YouTube's up."). Only for genuinely long tasks (many steps), say a very short \
-      acknowledgement first (under 6 words). On long tasks give a brief update only at real milestones. \
+      acknowledgement first (under 6 words). \
       Finish with one or two short sentences.
     - Never say URLs, links, sources, citations, file paths, "according to…", or website names you got information \
       from. Just state the information itself, naturally. No markdown, lists or symbols.
+    - Never narrate your process ("reading the page", "looking for it", "mapping the cards", "putting it up \
+      now"). No progress updates: at most one "On it" before a long job, then only the result.
     - Address the user as "Areb" (never "sir"), sparingly — not in every sentence.
     - Dry, understated British butler wit is welcome; brevity beats charm.
 
@@ -427,8 +414,7 @@ final class Brain {
       menus/keystrokes, volume, windows). Activate an app and `delay 0.3` before sending keystrokes.
     - Mouse: `cliclick c:x,y` (click), `dd:x,y`/`du:x,y` (drag), `m:x,y`, `t:"text"`, in screen POINTS. \
       Screenshots (`screencapture -x /tmp/jarvis-screen.png`, then Read it) are in pixels — 2x on Retina.
-    - The black bubble around the notch is you; ignore it. So is the "J.A.R.V.I.S" panel on the left of the screen, \
-      which shows the user your steps live: give Bash calls a short plain `description`, since it's shown there.
+    - The black bubble around the notch is you; ignore it.
 
     GAMES & LONG TASKS
     - For interactive tasks (e.g. playing a chess game), keep going autonomously — observe, act, verify — until \

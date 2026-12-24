@@ -34,7 +34,39 @@ struct TourMore: Decodable { var add: [TourPlan.Stop] }
 /// Finds passages in an app's window by reading it (on-device text recognition), and scrolls to them.
 /// Works in any app: CardMirror, for one, tells macOS Accessibility nothing about its text.
 final class ScreenReader {
-    struct Line { let text: [Character]; let rect: CGRect }      // screen coords from the top left
+    struct Line {                                               // screen coords from the top left
+        let text: [Character]                                   // letters and digits only
+        let rect: CGRect
+        let source: VNRecognizedText
+        let at: [String.Index]                                  // where each of `text` is in the recognised string
+        let window: CGRect
+
+        /// The box around exactly these characters, not the whole line with its bullet or numbering.
+        func box(_ range: Range<Int>) -> CGRect {
+            let r = range.clamped(to: 0..<at.count)
+            guard !r.isEmpty, let b = try? source.boundingBox(for: at[r.lowerBound]..<source.string.index(after: at[r.upperBound - 1]))?.boundingBox
+            else { return rect }
+            return CGRect(x: window.minX + b.minX * window.width, y: window.minY + (1 - b.maxY) * window.height,
+                          width: b.width * window.width, height: b.height * window.height)
+        }
+        var words: CGRect { box(0..<text.count) }
+
+        /// Which of these characters belong to `key`: all of it, its beginning (at the end of this line),
+        /// its end (at the start), or a middle stretch of it.
+        func overlap(_ key: [Character]) -> Range<Int>? {
+            let n = text.count, k = key.count
+            guard n > 0, k > 0 else { return nil }
+            if k <= n, let i = (0...(n - k)).first(where: { text[$0..<$0 + k].elementsEqual(key) }) { return i..<i + k }
+            let most = min(n, k)
+            if most >= 6 {
+                for len in stride(from: most, through: 6, by: -1) {
+                    if text.suffix(len).elementsEqual(key.prefix(len)) { return (n - len)..<n }
+                    if text.prefix(len).elementsEqual(key.suffix(len)) { return 0..<len }
+                }
+            }
+            return n >= 12 && String(key).contains(String(text)) ? 0..<n : nil
+        }
+    }
     let pid: pid_t
     var hasSidebar = false       // CardMirror lists headings down the side; web pages don't
     var headroom: CGFloat = 130  // where a passage is brought to, below the window's top
@@ -48,14 +80,19 @@ final class ScreenReader {
 
     private func findWindow() -> Bool {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
-            if let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.width > 300, r.height > 250 {
-                window = r
-                windowID = w[kCGWindowNumber as String] as? CGWindowID ?? 0
-                return true
-            }
+        let mine: [(CGWindowID, CGRect)] = list.compactMap { w in
+            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b),
+                  r.width > 300, r.height > 250, let id = w[kCGWindowNumber as String] as? CGWindowID else { return nil }
+            return (id, r)
         }
-        return false
+        // Full-screen Chrome also lists a shorter window for the page area, whose picture is still the whole
+        // window: measuring against it put every highlight ~100pt low. So: the biggest of the front app's windows,
+        // among those sharing the front one's left edge and width (not another window behind it).
+        guard let front = mine.first else { return false }
+        let same = mine.filter { abs($0.1.minX - front.1.minX) < 2 && abs($0.1.width - front.1.width) < 2 }
+        (windowID, window) = same.max { $0.1.height < $1.1.height } ?? front
+        return true
     }
 
     /// Every line of text currently visible in the window.
@@ -73,11 +110,17 @@ final class ScreenReader {
         request.usesLanguageCorrection = false
         try? VNImageRequestHandler(cgImage: image).perform([request])
         return (request.results ?? []).compactMap { o in
-            guard let t = o.topCandidates(1).first?.string else { return nil }
+            guard let candidate = o.topCandidates(1).first else { return nil }
+            var text: [Character] = [], at: [String.Index] = []
+            for i in candidate.string.indices where candidate.string[i].isLetter || candidate.string[i].isNumber {
+                for c in candidate.string[i].lowercased() { text.append(c); at.append(i) }
+            }
+            guard !text.isEmpty else { return nil }
             let b = o.boundingBox
-            return Line(text: ScreenReader.normalize(t),
+            return Line(text: text,
                         rect: CGRect(x: window.minX + b.minX * window.width, y: window.minY + (1 - b.maxY) * window.height,
-                                     width: b.width * window.width, height: b.height * window.height))
+                                     width: b.width * window.width, height: b.height * window.height),
+                        source: candidate, at: at, window: window)
         }.sorted { $0.rect.minY < $1.rect.minY }
     }
 
@@ -115,7 +158,8 @@ final class ScreenReader {
         // Its own line first (allowing for a radio button or letter read in front), then inside a longer one.
         let hit = below.first { $0.text.count <= key.count + 3 && String($0.text).hasSuffix(String(key)) }
             ?? (key.count >= 6 ? below.first { String($0.text).contains(String(key.prefix(40))) } : nil)
-        return hit?.rect
+        guard let hit else { return nil }
+        return hit.box(hit.overlap(Array(key.prefix(40))) ?? 0..<hit.text.count)
     }
 
     /// Scroll the window; positive moves further down the document.
@@ -232,21 +276,11 @@ extension ScreenReader {
             && $0.at + $0.line.text.count / 2 < card.upperBound }
         func union(_ r: [CGRect]) -> CGRect? { r.isEmpty ? nil : r.dropFirst().reduce(r[0]) { $0.union($1) } }
         f.extent = union(here.map(\.line.rect))
-        f.heading = union(here.filter { $0.at < card.lowerBound + heading - 4 }.map(\.line.rect))
-        if let focus, focus.count > 5 {
-            let key = String(ScreenReader.normalize(focus))
-            let from = doc.text.index(doc.text.startIndex, offsetBy: card.lowerBound)
-            let to = doc.text.index(doc.text.startIndex, offsetBy: card.upperBound)
-            if let r = doc.text.range(of: key, options: .literal, range: from..<to) {
-                let a = doc.text.distance(from: doc.text.startIndex, to: r.lowerBound), b = a + key.count
-                for (line, at) in here {
-                    let n = line.text.count
-                    let lo = max(a, at), hi = min(b, at + n)
-                    guard hi - lo > 3 else { continue }
-                    // The share of the line those words take up.
-                    f.focus.append(CGRect(x: line.rect.minX + line.rect.width * CGFloat(lo - at) / CGFloat(n), y: line.rect.minY,
-                                          width: line.rect.width * CGFloat(hi - lo) / CGFloat(n), height: line.rect.height))
-                }
+        f.heading = union(here.filter { $0.at < card.lowerBound + heading - 4 }.map(\.line.words))
+        if let focus {
+            let key = ScreenReader.normalize(focus)
+            if key.count > 5 {
+                f.focus = here.compactMap { line, _ in line.overlap(key).map { line.box($0) } }
             }
         }
         return f
@@ -323,10 +357,11 @@ struct TourView: View {
             if let plan = model.plan, plan.stops.indices.contains(model.index) {
                 // The words being talked about, lit on the page.
                 ForEach(Array(model.framing.focus.enumerated()), id: \.offset) { _, r in
-                    RoundedRectangle(cornerRadius: 3).fill(Color(red: 1, green: 0.72, blue: 0.1).opacity(0.32))
-                        .overlay(Rectangle().fill(Color(red: 1, green: 0.55, blue: 0)).frame(height: 3), alignment: .bottom)
-                        .frame(width: r.width + 6, height: r.height + 5).position(x: r.midX, y: r.midY)
-                        .shadow(color: .orange, radius: 5)
+                    // One clean outline hugging the words; blue stands apart from a file's own cyan highlighting.
+                    RoundedRectangle(cornerRadius: 4).fill(JarvisColors.blue.opacity(0.14))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(JarvisColors.blue, lineWidth: 2))
+                        .frame(width: r.width + 8, height: r.height + 4).position(x: r.midX, y: r.midY)
+                        .shadow(color: JarvisColors.blue.opacity(0.7), radius: 4)
                 }
                 // A thin rule down the margin: this is how far the card runs.
                 if let e = model.framing.extent {
@@ -438,9 +473,9 @@ struct TourView: View {
                 }
             }
             if let w = stop.why { note("Why it's right", w, JarvisColors.mint) }
-            if let w = stop.why_not { note("Why not the others", w, .orange) }
+            if let w = stop.why_not { note("Why not the others", w, JarvisColors.cyan) }
             if let role = stop.role { note("Why it's in the case", role, JarvisColors.blue) }
-            if let t = stop.they_say { note("They'll say", t, .orange) }
+            if let t = stop.they_say { note("They'll say", t, JarvisColors.cyan) }
             if let a = stop.answer { note("Your answer", a, JarvisColors.mint) }
         }
     }
