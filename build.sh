@@ -5,8 +5,9 @@ cd "$(dirname "$0")"
 APP=build/JARVIS.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
-  Sources/*.swift -o "$APP/Contents/MacOS/Jarvis"
+clang -c -fobjc-arc -target arm64-apple-macos14.0 helpers/catch.m -o build/catch.o
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 -import-objc-header helpers/catch.h \
+  Sources/*.swift build/catch.o -o "$APP/Contents/MacOS/Jarvis"
 cp Info.plist "$APP/Contents/Info.plist"
 cp -R tools "$APP/Contents/Resources/tools"
 cp -R Resources/hud "$APP/Contents/Resources/hud"

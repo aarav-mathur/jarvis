@@ -27,7 +27,7 @@ final class Listener {
     var silenceTimeout: TimeInterval = 1.5
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()     // replaced on every restart
     private var task: SFSpeechRecognitionTask?
     private var generation = 0
     private let lock = NSLock()
@@ -73,14 +73,15 @@ final class Listener {
         if !recognizer.supportsOnDeviceRecognition {
             onStatus?("On-device speech isn't downloaded; using Apple's servers. (System Settings › Keyboard › Dictation)")
         }
-        guard installTapAndStart() else { return }
         engineWanted = true
+        _ = installTapAndStart()           // if the mic isn't ready, the watchdog keeps trying
         startWatchdog()
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                               queue: .main) { [weak self] _ in
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil,
+                                               queue: .main) { [weak self] note in
+            guard let self, note.object as AnyObject === self.engine else { return }
             // Mic/headphones changed: the engine stops itself. Bring it back.
-            self?.onStatus?("audio configuration changed — restarting mic")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.restartEngine() }
+            self.onStatus?("audio configuration changed — restarting mic")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.restartEngine() }
         }
         if wakeEnabled { enterWake() } else { mode = .paused }
     }
@@ -115,13 +116,10 @@ final class Listener {
         guard engineWanted else { return }
         restarts += 1
         endTask()
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.reset()
-        guard installTapAndStart() else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.restartEngine() }
-            return
-        }
+        // A new engine each time: the old one can keep a stale idea of the mic's format.
+        if let why = JVCatch({ engine.stop(); engine.inputNode.removeTap(onBus: 0) }) { onStatus?("closing mic: \(why)") }
+        engine = AVAudioEngine()
+        guard installTapAndStart() else { return }        // the watchdog tries again in 2s
         switch mode {
         case .wake, .off: if wakeEnabled { enterWake() }
         case .interrupt: mode = .paused; listenForControl()
@@ -132,6 +130,12 @@ final class Listener {
 
     @discardableResult
     private func installTapAndStart() -> Bool {
+        var ok = false
+        if let why = JVCatch({ ok = openMic() }) { onStatus?("mic not ready: \(why)"); return false }
+        return ok
+    }
+
+    private func openMic() -> Bool {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
