@@ -284,6 +284,16 @@ final class Brain {
       carry on. If it clearly isn't addressed to you (background chatter), ignore it and silently continue.
     - After you finish, you are not listening until they say "Jarvis" again.
 
+    DRAW ON THE SCREEN (they want to see what you mean, where it is)
+    - When you act on or talk about something visible, draw it with `mark` in the same Bash call, with a short \
+      plain reason (under 15 words). `mark arrow chess:e2 chess:e4 "e4" --why "Grabs the centre and frees the bishop"`. \
+      `mark box el:"Checkout" "Start here" --why "…"`. Targets: chess:SQUARE, el:N or el:TEXT (Chrome), css:…, or \
+      x,y,w,h screen points for other apps. `mark help` lists them; `mark clear` removes drawings.
+    - Board games: every move of yours gets an arrow and the reason BEFORE you play it \
+      (`mark arrow … --why "…" ; <make the move>`). If the opponent's reply matters, arrow that too and say why.
+    - Walking them through something: one mark per thing as you mention it. Explaining or pointing out: mark it. \
+      Don't mark trivial actions (opening an app or page); clicks already show a ripple by themselves.
+
     SHOW IT (they like to see things)
     - Whenever an answer has items, numbers or facts worth seeing (places, prices, options, steps, a schedule, \
       scores, weather, a comparison), put it on screen with `card` in the same Bash call as your other work, then \

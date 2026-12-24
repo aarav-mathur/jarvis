@@ -18,6 +18,7 @@
   chrome highlight clear          remove all highlights
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -178,13 +179,15 @@ return (()=>{const e=resolve(__K__);if(!e)return 'NOT FOUND';e.scrollIntoView({b
 const r=e.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;
 // Click whatever is really on top at that point (overlays/click areas), like a real mouse would.
 const hit=document.elementFromPoint(x,y);const target=hit||e;
+const z=devicePixelRatio>=1.5?devicePixelRatio/2:devicePixelRatio;
+const at=[screenX+Math.max(0,(outerWidth-innerWidth*z)/2)+x*z, screenY+(outerHeight-innerHeight*z)+y*z];
 if(__REAL__)return JSON.stringify({x,y,label:label(e),sx:window.screenX,sy:window.screenY,
   chromeTop:window.outerHeight-window.innerHeight,dpr:window.devicePixelRatio});
 const o={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0};
 for(const t of ['pointerover','pointerenter','mouseover','pointerdown','mousedown'])target.dispatchEvent(t.startsWith('pointer')?new PointerEvent(t,{...o,pointerId:1,isPrimary:true}):new MouseEvent(t,o));
 if(target.focus)target.focus({preventScroll:true});
 for(const t of ['pointerup','mouseup'])target.dispatchEvent(t.startsWith('pointer')?new PointerEvent(t,{...o,pointerId:1,isPrimary:true}):new MouseEvent(t,o));
-target.click();return 'clicked: '+label(e)+(target!==e&&!e.contains(target)?' (via overlay '+target.tagName.toLowerCase()+'.'+String(target.className).split(' ')[0]+')':'')})()
+target.click();return JSON.stringify(at)+'\n'+'clicked: '+label(e)+(target!==e&&!e.contains(target)?' (via overlay '+target.tagName.toLowerCase()+'.'+String(target.className).split(' ')[0]+')':'')})()
 """
 
 FOCUS_JS = COMMON + RESOLVE + r"""
@@ -263,15 +266,33 @@ def cmd_find(q):
     print("\n".join(hits) if hits else f"no element matching {q!r} (try: chrome scroll down, or a shorter query)")
 
 
+def ripple(point, label=""):
+    """Show on screen where the click happened (drawn by JARVIS.app)."""
+    try:
+        box = os.path.expanduser("~/.jarvis/marks")
+        os.makedirs(box, exist_ok=True)
+        path = os.path.join(box, "%d.json" % (time.time() * 1000))
+        with open(path + ".tmp", "w") as f:
+            json.dump({"type": "tap", "to": point, "label": label.split(" · ")[0][:40], "app": "Google Chrome"}, f)
+        os.rename(path + ".tmp", path)
+    except OSError:
+        pass
+
+
 def cmd_click(k, real=False):
     r = page_js(CLICK_JS.replace("__K__", json.dumps(k)).replace("__REAL__", "true" if real else "false"))
-    if not real or r == "NOT FOUND":
+    if r == "NOT FOUND":
         print(r); return
+    if not real:
+        point, _, said = r.partition("\n")
+        ripple(json.loads(point), said.removeprefix("clicked: ").split(" (via")[0])
+        print(said); return
     d = json.loads(r)
     x = d["sx"] + d["x"]
     y = d["sy"] + d["chromeTop"] + d["y"]
     activate_chrome()
     subprocess.run(["/opt/homebrew/bin/cliclick", f"c:{int(x)},{int(y)}"])
+    ripple([x, y], d["label"])
     print(f"real-clicked: {d['label']} at {int(x)},{int(y)}")
 
 

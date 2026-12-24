@@ -111,6 +111,7 @@ struct TraceStep: Identifiable {
         }
         if let app = match(c, #"open -a ["']?([^"';&|\n]+)"#) { return step("APP", "macwindow", "Opening an app", app) }
         if uses("mdfind") || uses("find") || uses("ls") { return step("FILES", "folder", "Finding files", "this Mac") }
+        if uses("mark") { return step("POINT", "arrow.up.right", "Showing you on screen", "drawing on your screen") }
         if uses("card") { return step("DISPLAY", "rectangle.on.rectangle", "Putting it on screen", "result card") }
         if uses("cliclick") { return step("INPUT", "cursorarrow", "Moving the mouse", "this Mac") }
         return step("SYSTEM", "terminal", "Working on your Mac", "this Mac")
@@ -138,6 +139,7 @@ final class TraceModel: ObservableObject {
     @Published var sources: [String] = []
     @Published var answer = ""
     @Published var working = false
+    @Published var compact = false        // little room: header, current step, result
 }
 
 // MARK: - Views
@@ -197,12 +199,12 @@ private struct Arrow: View {
 struct TraceView: View {
     @ObservedObject var model: TraceModel
     static let width: CGFloat = 320
-    private let visibleSteps = 4
+    private var visibleSteps: Int { model.compact ? 1 : 4 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            if !model.request.isEmpty {
+            if !model.request.isEmpty && !model.compact {
                 Boxed(accent: JarvisColors.mint) {
                     VStack(alignment: .leading, spacing: 2) {
                         label("YOU ASKED", JarvisColors.mint)
@@ -216,7 +218,7 @@ struct TraceView: View {
                 .padding(.top, 6)
             }
             let hidden = max(0, model.steps.count - visibleSteps)
-            if hidden > 0 {
+            if hidden > 0 && !model.compact {
                 Arrow(live: false)
                 label("+ \(hidden) EARLIER STEP\(hidden == 1 ? "" : "S")", JarvisColors.cyan.opacity(0.6)).padding(.leading, 14)
             }
@@ -229,11 +231,11 @@ struct TraceView: View {
                 Boxed(accent: JarvisColors.cyan, lit: true) {
                     VStack(alignment: .leading, spacing: 3) {
                         label(model.working ? "UPDATE" : "RESULT", JarvisColors.cyan)
-                        Text(model.answer).font(JarvisFont.body(13.5)).foregroundStyle(.white).lineLimit(5)
+                        Text(model.answer).font(JarvisFont.body(13.5)).foregroundStyle(.white).lineLimit(model.compact ? 2 : 5)
                     }
                 }
             }
-            if !model.sources.isEmpty { sourceChips.padding(.top, 8) }
+            if !model.sources.isEmpty && !model.compact { sourceChips.padding(.top, 8) }
         }
         .frame(width: Self.width)
         .padding(14)
@@ -301,7 +303,7 @@ struct TraceView: View {
 
 // MARK: - Window
 
-/// Top left of the screen (result cards are top right). Clicks pass straight through it.
+/// Sits beside whatever you're working in, and shrinks out of the way when there's no room. Clicks pass through.
 final class TracePanel: NSPanel {
     private let model = TraceModel()
     private var expiry: Timer?
@@ -321,13 +323,37 @@ final class TracePanel: NSPanel {
         sharingType = .none                       // keep it out of screenshots where macOS honours that
         contentView = NSHostingView(rootView: TraceView(model: model).frame(maxHeight: .infinity, alignment: .top))
     }
+
+    /// Beside the thing being pointed at, else beside the front window; compact if neither leaves room.
+    func reposition() {
+        let anchor = Stage.focus.map { f in Stage.note.map { f.union($0) } ?? f } ?? Stage.frontWindow()
+        let width = TraceView.width + 28
+        var compact = false
+        var spot: CGRect?
+        if let anchor {
+            spot = Stage.beside(anchor, size: CGSize(width: width, height: 600), gap: 2)
+            if spot == nil {
+                compact = true
+                let small = CGSize(width: width, height: 260)
+                spot = Stage.beside(anchor, size: small, gap: 2) ?? Stage.corner(size: small, avoid: [Stage.focus ?? anchor])
+            }
+        }
+        // A window filling the screen with nothing marked in it: stay small in a bottom corner.
+        let target = spot ?? CGRect(x: Stage.bounds.minX, y: Stage.bounds.minY, width: width, height: 600)
+        if model.compact != compact { withAnimation { model.compact = compact } }
+        let frame = Stage.cocoa(target)
+        if frame != self.frame { setFrame(frame, display: true, animate: isVisible && model.shown) }
+    }
+    var occupied: CGRect? {
+        guard isVisible, model.shown else { return nil }
+        let f = frame
+        return CGRect(x: f.minX, y: Stage.screen.frame.maxY - f.maxY, width: f.width, height: model.compact ? f.height : min(f.height, 600))
+    }
     override var canBecomeKey: Bool { false }
 
     private func present() {
         expiry?.invalidate()
-        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
-        let v = screen.visibleFrame, width = TraceView.width + 28
-        setFrame(NSRect(x: v.minX, y: v.minY, width: width, height: v.height), display: true)
+        reposition()
         orderFrontRegardless()
         if !model.shown {
             DispatchQueue.main.async { withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) { self.model.shown = true } }

@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+"""mark — draw on the screen so the user sees what you mean.
+
+  mark arrow FROM TO "label" [--why "reason"]    an arrow (a chess move, a drag, "go from here to there")
+  mark box TARGET "label" [--why "reason"]       outline something and explain it
+  mark clear
+
+TARGET / FROM / TO can be:
+  chess:e2          a square on the chess board in the current Chrome tab (chess.com or lichess)
+  el:12  el:Submit  an element in the Chrome page (number from `chrome read`/`find`, or its text)
+  css:SELECTOR      an element in the Chrome page
+  x,y  or  x,y,w,h  screen points (screenshot pixels ÷ 2)
+"""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import importlib.util
+from importlib.machinery import SourceFileLoader
+
+_loader = SourceFileLoader("chrome_tool", os.path.join(os.path.dirname(os.path.abspath(__file__)), "chrome"))
+chrome = importlib.util.module_from_spec(importlib.util.spec_from_loader("chrome_tool", _loader))
+_loader.exec_module(chrome)
+
+GEOMETRY = chrome.COMMON + chrome.RESOLVE + r"""
+return (()=>{const specs=__SPECS__;const z=devicePixelRatio>=1.5?devicePixelRatio/2:devicePixelRatio;
+const left=screenX+Math.max(0,(outerWidth-innerWidth*z)/2), top=screenY+(outerHeight-innerHeight*z);
+const toScreen=(x,y,w,h)=>[left+x*z,top+y*z,w*z,h*z];
+const board=()=>document.querySelector('wc-chess-board,chess-board,cg-board,.board');
+return JSON.stringify(specs.map(s=>{
+  if(s.startsWith('chess:')){const b=board();if(!b)return null;const r=b.getBoundingClientRect();
+    const flipped=b.classList.contains('flipped')||!!b.closest('.orientation-black');
+    const f=s.charCodeAt(6)-97, n=+s[7]-1;if(!(f>=0&&f<8&&n>=0&&n<8))return null;
+    const c=flipped?7-f:f, row=flipped?n:7-n, q=r.width/8;
+    return {rect:toScreen(r.left+c*q,r.top+row*q,q,q),area:toScreen(r.left,r.top,r.width,r.height)}}
+  const e=s.startsWith('css:')?document.querySelector(s.slice(4)):resolve(s.slice(3));if(!e)return null;
+  const r=e.getBoundingClientRect();return {rect:toScreen(r.left,r.top,r.width,r.height)}}))})()
+"""
+
+
+def send(mark):
+    box = os.path.expanduser("~/.jarvis/marks")
+    os.makedirs(box, exist_ok=True)
+    path = os.path.join(box, "%d.json" % (time.time() * 1000))
+    with open(path + ".tmp", "w") as f:
+        json.dump(mark, f)
+    os.rename(path + ".tmp", path)
+
+
+def resolve(specs):
+    """Screen geometry for each TARGET: {rect:[x,y,w,h], area?:[...], app?}."""
+    page = [s for s in specs if s.startswith(("chess:", "el:", "css:"))]
+    found = {}
+    if page:
+        chrome.activate_chrome()
+        answers = json.loads(chrome.page_js(GEOMETRY.replace("__SPECS__", json.dumps(page))))
+        for spec, geo in zip(page, answers):
+            if not geo:
+                sys.exit(f"ERROR: can't find {spec} on the page")
+            geo["app"] = "Google Chrome"
+            found[spec] = geo
+    for s in specs:
+        if s not in found:
+            try:
+                n = [float(v) for v in s.split(",")]
+                assert len(n) in (2, 4)
+            except (ValueError, AssertionError):
+                sys.exit(f"ERROR: bad target {s!r} (see: mark help)")
+            found[s] = {"rect": n if len(n) == 4 else [n[0] - 20, n[1] - 20, 40, 40]}
+    return [found[s] for s in specs]
+
+
+def centre(rect):
+    return [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2]
+
+
+def main():
+    args, why = sys.argv[1:], ""
+    if "--why" in args:
+        i = args.index("--why")
+        why = " ".join(args[i + 1:i + 2])
+        del args[i:i + 2]
+    if not args or args[0] in ("help", "-h", "--help"):
+        print(__doc__)
+        return
+    kind, rest = args[0], args[1:]
+    if kind == "clear":
+        send({"type": "clear"})
+    elif kind == "arrow" and len(rest) >= 2:
+        a, b = resolve(rest[:2])
+        mark = {"type": "arrow", "from": centre(a["rect"]), "to": centre(b["rect"]),
+                "label": " ".join(rest[2:]), "why": why}
+        for key in ("area", "app"):
+            if key in a:
+                mark[key] = a[key]
+        send(mark)
+    elif kind == "box" and rest:
+        g = resolve(rest[:1])[0]
+        send(dict(g, type="box", label=" ".join(rest[1:]), why=why))
+    else:
+        sys.exit(__doc__)
+    print("drawn")
+
+
+if __name__ == "__main__":
+    main()

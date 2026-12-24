@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let location = LocationKeeper()
     let cards = CardPanel()
     let trace = TracePanel()
+    let overlay = Overlay()
 
     var panel: JarvisPanel!
     var statusItem: NSStatusItem!
@@ -105,7 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         listener.start()
         startWatchdog()
         location.start()
+        cards.occupied = { [weak self] in self?.trace.occupied }
         cards.start()
+        overlay.onFocus = { [weak self] in
+            guard let self, self.trace.isVisible else { return }
+            self.trace.reposition()
+        }
+        overlay.start()
         FastPath.report = { [weak self] say, note, original in
             guard let self else { return }
             guard let say else { self.askBrain(original); return }
@@ -391,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if brain.isBusy {
                 brain.interrupt()
                 trace.finish("HALTED", after: 5)
+                overlay.clear()
                 Log.write("stopped")
                 NSSound(named: "Pop")?.play()
             }
