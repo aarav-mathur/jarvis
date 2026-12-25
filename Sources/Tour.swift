@@ -511,6 +511,8 @@ final class TourGuide {
     private var scrolledAt = Date.distantPast
     private var settle: Timer?
     private var monitor: Any?
+    private let motion = PageMotion()
+    private var following = CGRect.zero
     private var lastStart = 0             // cards are visited in file order
     private var app: NSRunningApplication?
     private var generation = 0
@@ -571,7 +573,8 @@ final class TourGuide {
         target.activate()
         model.plan = plan
         onStart()
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in self?.scrolled(e) }
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in self?.moved(by: 0) }
+        motion.onMove = { [weak self] dy in self?.moved(by: dy) }
         reader = ScreenReader(pid: target.processIdentifier)
         doc = DocMap(path: plan.doc)
         reader?.hasSidebar = target.localizedName?.lowercased() == "cardmirror"
@@ -625,6 +628,10 @@ final class TourGuide {
                 self.looking = false
                 self.jumping = false
                 self.model.viewport = reader.viewport
+                if self.following != reader.viewport {
+                    self.following = reader.viewport
+                    self.motion.start(area: reader.viewport)
+                }
                 self.card = card
                 self.lastStart = card?.range.lowerBound ?? self.lastStart
                 self.model.framing = framing
@@ -637,19 +644,13 @@ final class TourGuide {
         }
     }
 
-    /// You're scrolling: move the boxes with the page straight away, then check against the screen once you stop.
-    private func scrolled(_ e: NSEvent) {
+    /// The page is moving (or you're trying to): boxes go exactly as far as the picture did, then the screen is
+    /// read again once things are still.
+    private func moved(by dy: CGFloat) {
         guard model.plan != nil, !jumping, let app,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
-        let mouse = NSEvent.mouseLocation
-        let at = CGPoint(x: mouse.x, y: Stage.screen.frame.maxY - mouse.y)
-        guard model.viewport.contains(at) else { return }          // scrolling something else
         scrolledAt = Date()
-        // A trackpad says exactly how far the page moved. A notched wheel doesn't: hide until it stops.
-        let dy = e.scrollingDeltaY
-        change {
-            if e.hasPreciseScrollingDeltas { self.model.framing.move(by: dy) } else { self.model.framing = Framing() }
-        }
+        if dy != 0 { change { self.model.framing.move(by: dy) } }
         settle?.invalidate()
         settle = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in self?.refresh() }
     }
@@ -772,6 +773,8 @@ final class TourGuide {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         jumping = false
+        motion.stop()
+        following = .zero
         model.plan = nil
         model.framing = Framing()
         reader = nil; doc = nil; card = nil; lastStart = 0
