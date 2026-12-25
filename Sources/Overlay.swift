@@ -261,6 +261,10 @@ final class Overlay: NSPanel {
     override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 
     func start() {
+        NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+            guard let self, abs(e.scrollingDeltaY) > 2, self.model.marks.contains(where: { $0.type != "tap" }) else { return }
+            self.clear()
+        }
         try? FileManager.default.createDirectory(atPath: inbox, withIntermediateDirectories: true)
         poll = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self, let names = try? FileManager.default.contentsOfDirectory(atPath: self.inbox) else { return }

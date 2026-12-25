@@ -71,6 +71,7 @@ final class ScreenReader {
     var hasSidebar = false       // CardMirror lists headings down the side; web pages don't
     var headroom: CGFloat = 130  // where a passage is brought to, below the window's top
     private(set) var window = CGRect.zero
+    private(set) var viewport = CGRect.zero      // the part of it that scrolls
     private var windowID: CGWindowID = 0
     private let shot = NSTemporaryDirectory() + "jarvis-tour-\(UUID().uuidString).png"
 
@@ -103,7 +104,11 @@ final class ScreenReader {
         // Trust the picture over the reported size: full-screen Chrome reports only its page area, yet the picture
         // includes the toolbars above it, which put every highlight ~100pt low.
         let height = CGFloat(image.height) * window.width / CGFloat(image.width)
+        let reported = window
         window = CGRect(x: window.minX, y: window.maxY - height, width: window.width, height: height)
+        // Full screen reports the page area itself; otherwise allow for the app's toolbars.
+        let top = reported.minY - window.minY > 20 ? reported.minY : window.minY + (hasSidebar ? 97 : 115)
+        viewport = CGRect(x: window.minX, y: top, width: window.width, height: window.maxY - top)
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -325,6 +330,11 @@ extension ScreenReader {
 }
 
 extension Framing {
+    mutating func move(by dy: CGFloat) {
+        heading = heading?.offsetBy(dx: 0, dy: dy)
+        focus = focus.map { $0.offsetBy(dx: 0, dy: dy) }
+        extent = extent?.offsetBy(dx: 0, dy: dy)
+    }
     /// Too small a difference to redraw (text recognition wobbles by a point or two).
     func near(_ o: Framing) -> Bool {
         func close(_ a: CGRect?, _ b: CGRect?) -> Bool {
@@ -342,6 +352,7 @@ final class TourModel: ObservableObject {
     @Published var plan: TourPlan?
     @Published var index = 0
     @Published var framing = Framing()      // screen coords from the top left
+    @Published var viewport = CGRect.zero
     @Published var panel = CGRect.zero
     @Published var paused = false
 }
@@ -355,7 +366,7 @@ struct TourView: View {
             Color.clear
             if let plan = model.plan, plan.stops.indices.contains(model.index) {
                 // The words being talked about, lit on the page.
-                ForEach(Array(model.framing.focus.enumerated()), id: \.offset) { _, r in
+                ForEach(Array(model.framing.focus.filter(inView).enumerated()), id: \.offset) { _, r in
                     // One clean outline hugging the words; blue stands apart from a file's own cyan highlighting.
                     RoundedRectangle(cornerRadius: 4).fill(JarvisColors.blue.opacity(0.14))
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(JarvisColors.blue, lineWidth: 2))
@@ -363,11 +374,11 @@ struct TourView: View {
                         .shadow(color: JarvisColors.blue.opacity(0.7), radius: 4)
                 }
                 // A thin rule down the margin: this is how far the card runs.
-                if let e = model.framing.extent {
+                if let e = model.framing.extent.map({ $0.intersection(model.viewport) }), e.height > 12 {
                     Capsule().fill(JarvisColors.cyan.opacity(0.8)).frame(width: 3, height: e.height)
                         .position(x: e.minX - 12, y: e.midY).shadow(color: JarvisColors.cyan, radius: 4)
                 }
-                if let h = model.framing.heading?.insetBy(dx: -7, dy: -5) {
+                if let h = model.framing.heading.flatMap({ inView($0) ? $0.insetBy(dx: -7, dy: -5) : nil }) {
                     Bracket(cut: 10).stroke(JarvisColors.cyan, lineWidth: 2)
                         .frame(width: h.width, height: h.height).position(x: h.midX, y: h.midY)
                         .shadow(color: JarvisColors.cyan, radius: 7)
@@ -381,6 +392,10 @@ struct TourView: View {
         .ignoresSafeArea()
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.index)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.framing)
+    }
+
+    private func inView(_ r: CGRect) -> Bool {
+        model.viewport.isEmpty || (r.minY >= model.viewport.minY - 4 && r.maxY <= model.viewport.maxY + 4)
     }
 
     /// The connector from the framed passage to its breakdown.
@@ -492,6 +507,10 @@ final class TourGuide {
     private var doc: DocMap?
     private var card: (range: Range<Int>, heading: Int)?
     private var looking = false
+    private var jumping = false           // JARVIS is doing the scrolling
+    private var scrolledAt = Date.distantPast
+    private var settle: Timer?
+    private var monitor: Any?
     private var lastStart = 0             // cards are visited in file order
     private var app: NSRunningApplication?
     private var generation = 0
@@ -552,6 +571,7 @@ final class TourGuide {
         target.activate()
         model.plan = plan
         onStart()
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in self?.scrolled(e) }
         reader = ScreenReader(pid: target.processIdentifier)
         doc = DocMap(path: plan.doc)
         reader?.hasSidebar = target.localizedName?.lowercased() == "cardmirror"
@@ -583,6 +603,7 @@ final class TourGuide {
         model.framing = Framing()
         card = nil
         looking = true
+        jumping = true
         app?.activate()
         let stop = plan.stops[i]
         let doc = self.doc, after = lastStart
@@ -602,6 +623,8 @@ final class TourGuide {
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
                 self.looking = false
+                self.jumping = false
+                self.model.viewport = reader.viewport
                 self.card = card
                 self.lastStart = card?.range.lowerBound ?? self.lastStart
                 self.model.framing = framing
@@ -614,17 +637,51 @@ final class TourGuide {
         }
     }
 
-    /// Keep the frame on the passage if you scroll, and hide it all while another app is in front.
+    /// You're scrolling: move the boxes with the page straight away, then check against the screen once you stop.
+    private func scrolled(_ e: NSEvent) {
+        guard model.plan != nil, !jumping, let app,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { return }
+        let mouse = NSEvent.mouseLocation
+        let at = CGPoint(x: mouse.x, y: Stage.screen.frame.maxY - mouse.y)
+        guard model.viewport.contains(at) else { return }          // scrolling something else
+        scrolledAt = Date()
+        // A trackpad says exactly how far the page moved. A notched wheel doesn't: hide until it stops.
+        let dy = e.scrollingDeltaY
+        change {
+            if e.hasPreciseScrollingDeltas { self.model.framing.move(by: dy) } else { self.model.framing = Framing() }
+        }
+        settle?.invalidate()
+        settle = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in self?.refresh() }
+    }
+
+    /// Changes that follow the page must not be animated, or the boxes trail behind it.
+    private func change(_ body: () -> Void) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t, body)
+    }
+
+    /// Keep the frame on the passage, and hide it all while another app is in front.
     private func track() {
-        guard model.plan != nil, let app, let reader else { return }
+        guard model.plan != nil, let app else { return }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
             window.orderOut(nil); return
         }
         window.orderFrontRegardless()
-        guard !looking, let plan = model.plan else { return }
+        if Date().timeIntervalSince(scrolledAt) > 0.3 { refresh() }
+    }
+
+    /// Read the screen again and put the boxes where the text now is.
+    private func refresh() {
+        guard let plan = model.plan, let reader, !jumping else { return }
+        if looking {                                 // one read at a time; try again shortly
+            settle?.invalidate()
+            settle = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in self?.refresh() }
+            return
+        }
         looking = true
-        let gen = generation, i = model.index
-        let stop = plan.stops[i], doc = self.doc, card = self.card
+        let gen = generation, i = model.index, started = Date()
+        let stop = plan.stops[i], doc = self.doc, card = self.card, expected = model.framing
         work.async {
             let lines = reader.read()
             var framing = Framing()
@@ -632,11 +689,20 @@ final class TourGuide {
             else if let q = ScreenReader.find(stop.find, in: lines, window: reader.window, sidebar: reader.hasSidebar) {
                 framing.heading = q
                 if let a = stop.focus, let r = ScreenReader.option(a, under: q, in: lines) { framing.focus = [r] }
+            } else if let a = stop.focus, let was = expected.focus.first {
+                // The question has scrolled off but its answer may not have: look for it where it should be.
+                let near = lines.filter { abs($0.rect.midY - was.midY) < 60 }
+                if let r = ScreenReader.option(a, under: CGRect(x: 0, y: was.minY - 40, width: 1, height: 1), in: near) { framing.focus = [r] }
             }
             DispatchQueue.main.async {
                 guard gen == self.generation else { return }
                 self.looking = false
-                if !framing.near(self.model.framing) { self.model.framing = framing }
+                if self.scrolledAt > started { return }       // stale: the page has moved since
+                self.model.viewport = reader.viewport
+                // Nothing found and everything was out of view anyway: keep the positions for scrolling back.
+                let gone = framing.heading == nil && framing.focus.isEmpty && framing.extent == nil
+                let wasOut = !([expected.heading].compactMap { $0 } + expected.focus).contains { reader.viewport.intersects($0) }
+                if !(gone && wasOut) && !framing.near(self.model.framing) { self.change { self.model.framing = framing } }
                 self.place()
             }
         }
@@ -694,6 +760,7 @@ final class TourGuide {
         guard active, !model.paused else { return }
         generation += 1
         looking = false             // a scroll in progress is abandoned
+        jumping = false
         model.paused = true
         advance?.invalidate()
         advance = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in self?.end() }
@@ -701,7 +768,10 @@ final class TourGuide {
 
     func end() {
         generation += 1
-        advance?.invalidate(); follow?.invalidate()
+        advance?.invalidate(); follow?.invalidate(); settle?.invalidate()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        jumping = false
         model.plan = nil
         model.framing = Framing()
         reader = nil; doc = nil; card = nil; lastStart = 0
