@@ -68,9 +68,13 @@ final class JarvisPanel: NSPanel {
         canHide = false                 // ⌘H / "hide others" must never take the bubble away
         layout()
         orderFrontRegardless()          // stays in place for good; invisible while idle
-        // The button exists on screen only while the bubble does.
-        muteVisibility = model.$visible.removeDuplicates().sink { [weak muteWindow] visible in
-            if visible { muteWindow?.orderFrontRegardless() } else { muteWindow?.orderOut(nil) }
+        // The button shows only while the bubble does. Like the bubble, its window stays in place and is just made
+        // invisible: taking it off screen and back is how it got lost.
+        muteWindow.orderFrontRegardless()
+        muteVisibility = model.$visible.sink { [weak muteWindow] visible in
+            muteWindow?.alphaValue = visible ? 1 : 0
+            muteWindow?.ignoresMouseEvents = !visible
+            if visible { muteWindow?.orderFrontRegardless() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.layout() }
@@ -152,9 +156,11 @@ final class JarvisPanel: NSPanel {
     }
 
     /// What the window server says, not what we think: is the bubble's window really on screen?
-    var isOnScreen: Bool {
-        guard windowNumber > 0,
-              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowNumber))
+    var isOnScreen: Bool { Self.onScreen(self) && Self.onScreen(muteWindow) }
+
+    private static func onScreen(_ w: NSWindow) -> Bool {
+        guard w.windowNumber > 0,
+              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(w.windowNumber))
                   as? [[String: Any]] else { return false }
         return list.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
     }
