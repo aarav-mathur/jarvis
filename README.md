@@ -75,3 +75,8 @@ Only results go on screen (cards, drawings, walkthroughs), never a log of what i
 
 "Help me answer these questions" reads the whole page once, then goes through the questions one at a time:
 the question framed, the right answer highlighted, and why. It doesn't select or submit anything.
+
+## The main window
+Menu bar → Open JARVIS window (or say "open the dashboard", or open the app again). Chats and pages on the left,
+the conversation in the middle, today's usage and this Mac's CPU, memory and battery on the right. The layout is
+modelled on Stanford's OpenJarvis; the code is `Sources/Console.swift` and `Resources/console/index.html`.

@@ -29,9 +29,9 @@ struct ScreenContext {
 }
 
 enum ContextCapture {
-    static func capture() -> ScreenContext {
+    static func capture(of target: NSRunningApplication? = nil) -> ScreenContext {
         var c = ScreenContext()
-        guard let app = NSWorkspace.shared.frontmostApplication,
+        guard let app = target ?? NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier != Bundle.main.bundleIdentifier else { return c }
         c.appName = app.localizedName ?? ""
         c.bundleID = app.bundleIdentifier ?? ""

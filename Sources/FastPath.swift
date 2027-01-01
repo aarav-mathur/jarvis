@@ -13,11 +13,16 @@ enum FastPath {
     /// nil say = it couldn't answer well, so hand the original words to Claude.
     static var report: ((_ say: String?, _ note: String, _ original: String) -> Void)?
 
+    static var showConsole: (() -> Void)?
+
     static func match(_ raw: String) -> Action? {
         let t = normalize(raw)
         guard !t.isEmpty, t.split(separator: " ").count <= 16 else { return nil }
         if let a = places(t, original: raw) { return a }
         guard t.split(separator: " ").count <= 8 else { return nil }
+        if t.firstMatch(#"^(?:open|show|bring up|pull up)(?: me)?(?: up)? (?:your |the )?(?:jarvis )?(dashboard|interface|console|main (?:screen|window|interface))$"#) != nil {
+            return Action(say: "", note: "opened the JARVIS window") { showConsole?() }
+        }
         // --- volume ---
         if let a = volume(t) { return a }
 

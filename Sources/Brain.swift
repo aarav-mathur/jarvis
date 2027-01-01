@@ -13,6 +13,9 @@ enum BrainEvent {
 final class Brain {
     var model = "sonnet" { didSet { if model != oldValue { reset(); warm() } } }
     var handler: ((BrainEvent) -> Void)?
+    /// Per finished request: output tokens, input tokens, cost in dollars, seconds.
+    var onUsage: ((Int, Int, Double, Double) -> Void)?
+    private var sessionCost = 0.0          // the CLI reports a running total for the session
 
     private var proc: Process?
     private var stdinHandle: FileHandle?
@@ -146,6 +149,7 @@ final class Brain {
         do { try p.run() } catch {
             handler?(.error("Failed to launch claude: \(error.localizedDescription)")); return
         }
+        sessionCost = 0
         proc = p
         stdinHandle = inPipe.fileHandleForWriting
     }
@@ -184,6 +188,15 @@ final class Brain {
                 }
             case "result":
                 let wasSilent = currentTurnIsSilent
+                let total = obj["total_cost_usd"] as? Double ?? sessionCost
+                let cost = max(0, total - sessionCost)
+                sessionCost = total
+                if !wasSilent, let u = obj["usage"] as? [String: Any] {
+                    let n = { (k: String) in u[k] as? Int ?? 0 }
+                    onUsage?(n("output_tokens"),
+                             n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
+                             cost, Double(obj["duration_ms"] as? Int ?? 0) / 1000)
+                }
                 if !turns.isEmpty { turns.removeFirst() }
                 if wasSilent { continue }
                 let subtype = obj["subtype"] as? String ?? ""

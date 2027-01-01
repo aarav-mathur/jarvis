@@ -21,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let cards = CardPanel()
     let overlay = Overlay()
     let tour = TourGuide()
+    let console = Console()
+    /// The app you were in last, so a request typed into the main window still knows what you were looking at.
+    private var lastApp: NSRunningApplication?
+    private var modelMenu = NSMenu()
     /// A walkthrough started in this turn does the talking; drop anything Claude adds after it.
     private var tourSpeaking = false
     /// Something was said during a walkthrough and Claude hasn't replied: if it stays silent, it was chatter.
@@ -42,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = JarvisPanel(model: model)
         setupStatusItem()
         installTools()
+        setupConsole()
 
         voice.onStart = { [weak self] in self?.voiceStarted() }
         voice.onFinish = { [weak self] in self?.voiceFinished() }
@@ -490,6 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "circle.hexagongrid.circle", accessibilityDescription: "JARVIS")
         let menu = NSMenu()
+        menu.addItem(withTitle: "Open JARVIS window", action: #selector(openConsole), keyEquivalent: "o").target = self
         menu.addItem(withTitle: "Summon JARVIS  (⌥Space)", action: #selector(menuSummon), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Stop", action: #selector(stopAll), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -505,7 +511,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.setSubmenu(voiceMenu, for: menu.addItem(withTitle: "Voice", action: nil, keyEquivalent: ""))
 
-        let modelMenu = NSMenu()
         for m in ["sonnet", "opus", "haiku"] {
             let item = modelMenu.addItem(withTitle: m.capitalized, action: #selector(pickModel(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = m; item.state = m == brain.model ? .on : .off
@@ -521,7 +526,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuSummon() { summon(viaWakeWord: false) }
     @objc private func stopAll() { handleControl(.stop); handleControl(.quiet) }
-    @objc private func newConversation() { brain.reset(); brain.warm() }
+    @objc private func newConversation() { Log.write("new conversation"); brain.reset(); brain.warm() }
+    @objc private func openConsole() { console.show() }
+
+    /// Opening JARVIS again (Finder, Spotlight, Dock) brings up the main window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        console.show()
+        return false
+    }
+
+    private func setupConsole() {
+        // A menu bar for when the window is up, so copy, paste and ⌘W work in it.
+        let main = NSMenu()
+        for (title, items) in [
+            ("JARVIS", [("Quit JARVIS", #selector(NSApplication.terminate(_:)), "q")]),
+            ("Edit", [("Undo", Selector(("undo:")), "z"), ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+                      ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")]),
+            ("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])] {
+            let sub = NSMenu(title: title)
+            items.forEach { sub.addItem(withTitle: $0.0, action: $0.1, keyEquivalent: $0.2) }
+            let holder = main.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            main.setSubmenu(sub, for: holder)
+        }
+        NSApp.mainMenu = main
+
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { [weak self] n in
+            if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+               app.bundleIdentifier != Bundle.main.bundleIdentifier { self?.lastApp = app }
+        }
+        lastApp = NSWorkspace.shared.frontmostApplication
+        Log.onLine = { [weak self] line in DispatchQueue.main.async { self?.console.line(line) } }
+        brain.onUsage = { Usage.add(output: $0, input: $1, cost: $2, seconds: $3) }
+        FastPath.showConsole = { [weak self] in self?.console.show() }
+        console.state = { [weak self] in
+            guard let self else { return [:] }
+            return ["busy": self.brain.isBusy, "speaking": self.voice.isSpeaking,
+                    "listening": self.awaitingCommand || self.model.audio == .user, "level": self.model.level,
+                    "muted": self.model.muted, "speak": self.speakReplies, "wake": self.listener.wakeEnabled,
+                    "model": self.brain.model, "voice": self.voice.kokoroVoice,
+                    "voices": Voice.choices.map { [$0.0, $0.1] }, "restarts": self.listener.restarts]
+        }
+        console.onSend = { [weak self] text in
+            guard let self else { return }
+            let ctx = ContextCapture.capture(of: self.lastApp)
+            if !ctx.appName.isEmpty { self.context = ctx }
+            self.voice.stop(notify: false)
+            self.submit(text)
+        }
+        console.onCommand = { [weak self] name, value in
+            guard let self else { return }
+            let menu = self.statusItem.menu
+            switch name {
+            case "stop": self.stopAll()
+            case "mute": self.toggleMute()
+            case "new": self.handleControl(.stop); self.newConversation()
+            case "model":
+                self.brain.model = value
+                self.modelMenu.items.forEach { $0.state = $0.representedObject as? String == value ? .on : .off }
+            case "voice":
+                if let item = menu?.item(withTitle: "Voice")?.submenu?.items.first(where: { $0.representedObject as? String == value }) {
+                    self.pickVoice(item)
+                }
+            case "speak":
+                if let item = menu?.item(withTitle: "Speak replies") { self.toggleSpeak(item) }
+            case "wake":
+                if let item = menu?.item(withTitle: "Listen for “Hey Jarvis”") { self.toggleWake(item) }
+            default: break
+            }
+        }
+    }
     @objc private func showLog() { NSWorkspace.shared.open(URL(fileURLWithPath: Log.path)) }
 
     @objc private func toggleWake(_ item: NSMenuItem) {
@@ -595,7 +669,9 @@ extension AppDelegate {
 enum Log {
     static let path = Brain.workDir + "/history.log"
     private static let fmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f }()
+    static var onLine: ((String) -> Void)?
     static func write(_ line: String) {
+        onLine?(line)
         let text = "[\(fmt.string(from: Date()))] \(line)\n"
         try? FileManager.default.createDirectory(atPath: Brain.workDir, withIntermediateDirectories: true)
         if let h = FileHandle(forWritingAtPath: path) {

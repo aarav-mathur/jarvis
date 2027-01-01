@@ -11,6 +11,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macos14.0 -import-objc-header hel
 cp Info.plist "$APP/Contents/Info.plist"
 cp -R tools "$APP/Contents/Resources/tools"
 cp -R Resources/hud "$APP/Contents/Resources/hud"
+cp -R Resources/console "$APP/Contents/Resources/console"
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 helpers/places.swift -o "$APP/Contents/Resources/tools/places"
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 helpers/readscreen.swift -o "$APP/Contents/Resources/tools/readscreen"
 # Sign with the stable local identity so macOS remembers permissions across rebuilds.
